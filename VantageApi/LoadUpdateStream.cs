@@ -1,17 +1,19 @@
 using System.Net.Sockets;
 using System.Threading.Channels;
+using GraphQL;
 using VantageInterface;
 
 namespace VantageApi;
 
 internal sealed class LoadUpdateStream(
-    ControllerSessions sessions, Guid homeId, string endpoint, IReadOnlySet<int> loads, CancellationToken socketCancellation)
+    ControllerSessions sessions, HomeActivity activity, HomeRegistry registry, string subject,
+    Guid homeId, string endpoint, IReadOnlySet<int> loads, CancellationToken socketCancellation)
     : IObservable<LoadUpdate>
 {
     public IDisposable Subscribe(IObserver<LoadUpdate> observer)
     {
         var operation = new Operation(homeId, loads, socketCancellation);
-        operation.Start(sessions, endpoint, observer);
+        operation.Start(sessions, activity, registry, subject, endpoint, observer);
         return operation;
     }
 
@@ -25,34 +27,51 @@ internal sealed class LoadUpdateStream(
         private int _awaitingSend;
         private bool _overflowed;
 
-        public void Start(ControllerSessions sessions, string endpoint, IObserver<LoadUpdate> observer)
-            => _ = RunAsync(sessions, endpoint, observer, _cancellation!.Token);
+        public void Start(ControllerSessions sessions, HomeActivity activity, HomeRegistry registry, string subject,
+            string endpoint, IObserver<LoadUpdate> observer)
+            => _ = RunAsync(sessions, activity, registry, subject, endpoint, observer, _cancellation!.Token);
 
-        private async Task RunAsync(ControllerSessions sessions, string endpoint, IObserver<LoadUpdate> observer, CancellationToken cancellationToken)
+        private async Task RunAsync(ControllerSessions sessions, HomeActivity activity, HomeRegistry registry, string subject,
+            string endpoint, IObserver<LoadUpdate> observer, CancellationToken cancellationToken)
         {
             try {
-                using var producerCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                var producer = ProduceAsync(sessions, endpoint, producerCancellation.Token);
+                await using var homeOperation = activity.Enter(homeId, subscription: true);
+                using var active = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, homeOperation.RemovalToken);
                 try {
-                    await foreach (var update in _updates.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false)) {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        observer.OnNext(update);
-                    }
-                } finally {
-                    await producerCancellation.CancelAsync().ConfigureAwait(false);
-                    await producer.ConfigureAwait(false);
-                }
+                    // GraphQL resolves the source before subscribing. Removal may have committed between those steps.
+                    if (await registry.FindAsync(subject, homeId, active.Token).ConfigureAwait(false) == null)
+                        throw new ExecutionError("Home was not found.") { Code = "HOME_NOT_FOUND" };
 
-                cancellationToken.ThrowIfCancellationRequested();
-                if (Volatile.Read(ref _overflowed))
-                    observer.OnNext(new LoadUpdate(homeId, null, null, ResubscribeRequired: true));
-                observer.OnCompleted();
+                    await DeliverAsync(sessions, endpoint, observer, active.Token).ConfigureAwait(false);
+                } catch (OperationCanceledException) when (homeOperation.RemovalToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested) {
+                    observer.OnCompleted();
+                }
             } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             } catch (Exception exception) {
                 observer.OnError(exception);
             } finally {
                 Interlocked.Exchange(ref _cancellation, null)?.Dispose();
             }
+        }
+
+        private async Task DeliverAsync(ControllerSessions sessions, string endpoint, IObserver<LoadUpdate> observer, CancellationToken cancellationToken)
+        {
+            using var producerCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var producer = ProduceAsync(sessions, endpoint, producerCancellation.Token);
+            try {
+                await foreach (var update in _updates.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false)) {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    observer.OnNext(update);
+                }
+            } finally {
+                await producerCancellation.CancelAsync().ConfigureAwait(false);
+                await producer.ConfigureAwait(false);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            if (Volatile.Read(ref _overflowed))
+                observer.OnNext(new LoadUpdate(homeId, null, null, ResubscribeRequired: true));
+            observer.OnCompleted();
         }
 
         private async Task ProduceAsync(ControllerSessions sessions, string endpoint, CancellationToken cancellationToken)
@@ -154,7 +173,9 @@ internal sealed class LoadUpdateStream(
 
                         // VControl publishes GETLOAD replies through the same callback as unsolicited changes.
                         // Keep the next snapshot read back until this load update has reached the socket.
-                        await lease.Control.Get.LoadAsync(loadId, active.Token).ConfigureAwait(false);
+                        // Drain a sent read so ending this operation cannot invalidate another home's shared connection.
+                        await lease.Control.Get.LoadAsync(loadId, _disconnected.Token).ConfigureAwait(false);
+                        active.Token.ThrowIfCancellationRequested();
                         await read.Sent.Task.WaitAsync(active.Token).ConfigureAwait(false);
                     }
 

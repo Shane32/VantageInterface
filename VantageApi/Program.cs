@@ -28,6 +28,8 @@ public sealed class Program
                 "Each controller network requires a subject and a private network CIDR.")
             .ValidateOnStart();
         builder.Services.AddSingleton<HomeRegistry>();
+        builder.Services.AddSingleton<HomeActivity>();
+        builder.Services.AddSingleton<HomeRemoval>();
         builder.Services.AddSingleton<ControllerEndpointPolicy>();
         builder.Services.AddSingleton<VConnectionManager>();
         builder.Services.AddSingleton<ControllerSessions>();

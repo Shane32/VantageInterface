@@ -6,7 +6,8 @@ public sealed class Subscription
 {
     public static async Task<IObservable<LoadUpdate>> LoadUpdates(
         [Id] Guid homeId, [FromServices] HomeRegistry registry, [FromServices] ControllerEndpointPolicy endpoints,
-        [FromServices] ControllerSessions sessions, IResolveFieldContext context, CancellationToken cancellationToken)
+        [FromServices] ControllerSessions sessions, [FromServices] HomeActivity activity,
+        IResolveFieldContext context, CancellationToken cancellationToken)
     {
         var subject = HomeSubject.Require(context);
         var home = await registry.FindAsync(subject, homeId, cancellationToken)
@@ -15,6 +16,6 @@ public sealed class Subscription
         if (home.LoadIds.Count == 0)
             throw new ExecutionError("No lighting loads are configured for this home.") { Code = "LOAD_NOT_FOUND" };
 
-        return new LoadUpdateStream(sessions, homeId, endpoint, home.LoadIds.ToHashSet(), cancellationToken);
+        return new LoadUpdateStream(sessions, activity, registry, subject, homeId, endpoint, home.LoadIds.ToHashSet(), cancellationToken);
     }
 }

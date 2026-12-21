@@ -41,6 +41,25 @@ public sealed class HomeRegistry(
         }
     }
 
+    internal async Task<Home?> RemoveAsync(string subject, Guid homeId, CancellationToken cancellationToken)
+    {
+        await _mutationGate.WaitAsync(cancellationToken);
+        try {
+            var homes = await ReadAsync(cancellationToken);
+            var index = homes.FindIndex(entry => entry.Home.Id == homeId
+                && string.Equals(entry.Subject, subject, StringComparison.Ordinal));
+            if (index < 0)
+                return null;
+
+            var removed = homes[index].Home;
+            homes.RemoveAt(index);
+            await SaveAsync(homes, cancellationToken);
+            return removed;
+        } finally {
+            _mutationGate.Release();
+        }
+    }
+
     public ValueTask DisposeAsync()
     {
         _mutationGate.Dispose();

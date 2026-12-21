@@ -63,6 +63,55 @@ public sealed class HomeRegistryTests
         }
     }
 
+    [Fact]
+    public async Task RemoveHomePersistsAnOwnedDeletionAndPreservesUnrelatedHomesAsync()
+    {
+        var directory = Directory.CreateTempSubdirectory("vantage-homes-remove-");
+        var path = Path.Combine(directory.FullName, "homes.json");
+        try {
+            string? survivorId;
+            await using (var host = CreateHost(path)) {
+                using var client = host.CreateClient();
+                var target = await GraphQLAsync(client, "alice", """
+                    mutation { addHome(label: "Remove me", controllerAddress: "192.168.42.15", loadIds: [42]) { id } }
+                    """);
+                Assert.False(target.TryGetProperty("errors", out _), target.ToString());
+                var targetId = target.GetProperty("data").GetProperty("addHome").GetProperty("id").GetString();
+
+                var survivor = await GraphQLAsync(client, "alice", """
+                    mutation { addHome(label: "Keep me", controllerAddress: "192.168.42.15", loadIds: [43]) { id } }
+                    """);
+                Assert.False(survivor.TryGetProperty("errors", out _), survivor.ToString());
+                survivorId = survivor.GetProperty("data").GetProperty("addHome").GetProperty("id").GetString();
+
+                var remove = $$"""mutation { removeHome(homeId: "{{targetId}}") { id } }""";
+                var foreign = await GraphQLAsync(client, "bob", remove);
+                var foreignError = foreign.GetProperty("errors")[0];
+                Assert.Equal("HOME_NOT_FOUND", foreignError.GetProperty("extensions").GetProperty("code").GetString());
+
+                var removed = await GraphQLAsync(client, "alice", remove);
+                Assert.False(removed.TryGetProperty("errors", out _), removed.ToString());
+                Assert.Equal(targetId, removed.GetProperty("data").GetProperty("removeHome").GetProperty("id").GetString());
+
+                var missing = await GraphQLAsync(client, "alice", remove);
+                var missingError = missing.GetProperty("errors")[0];
+                Assert.Equal("HOME_NOT_FOUND", missingError.GetProperty("extensions").GetProperty("code").GetString());
+                Assert.Equal(foreignError.GetProperty("message").GetString(), missingError.GetProperty("message").GetString());
+            }
+
+            await using var restarted = CreateHost(path);
+            using var restartedClient = restarted.CreateClient();
+            var response = await GraphQLAsync(restartedClient, "alice", "{ homes { id label } }");
+            Assert.False(response.TryGetProperty("errors", out _), response.ToString());
+            var remaining = Assert.Single(response.GetProperty("data").GetProperty("homes").EnumerateArray());
+            Assert.Equal(survivorId, remaining.GetProperty("id").GetString());
+            Assert.Equal("Keep me", remaining.GetProperty("label").GetString());
+        } finally {
+            File.Delete(path);
+            directory.Delete();
+        }
+    }
+
     private static WebApplicationFactory<VantageApi.Program> CreateHost(string path)
         => new WebApplicationFactory<VantageApi.Program>().WithWebHostBuilder(builder => {
             builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?> {
