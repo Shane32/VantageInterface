@@ -1,4 +1,5 @@
 using GraphQL;
+using GraphQL.Server.Transports.AspNetCore.WebSockets.GraphQLWs;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 
 namespace VantageApi;
@@ -11,24 +12,35 @@ public sealed class Program
         var authentication = builder.Configuration.GetSection("Authentication");
 
         builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
-            .AddJwtBearer(options => {
-                options.Authority = authentication["Authority"];
-                options.Audience = authentication["Audience"];
-                options.MapInboundClaims = false;
+            .AddJwtBearer(ConfigureBearer)
+            .AddJwtBearer(WebSocketAuthentication.BearerScheme, options => {
+                ConfigureBearer(options);
+                options.Events.OnMessageReceived = WebSocketAuthentication.ReceiveTokenAsync;
             });
         builder.Services.AddAuthorization();
         builder.Services.AddGraphQL(graphQL => graphQL
             .AddAutoSchema<Query>()
-            .AddSystemTextJson());
+            .AddSystemTextJson()
+            .AddScopedSubscriptionExecutionStrategy()
+            .AddWebSocketAuthentication<WebSocketAuthentication>());
 
         var app = builder.Build();
         app.UseAuthentication();
         app.UseAuthorization();
+        app.UseWebSockets();
         app.UseGraphQL("/graphql", options => {
             options.AuthorizationRequired = true;
-            options.HandleWebSockets = false;
+            options.WebSockets.SupportedWebSocketSubProtocols = [SubscriptionServer.SubProtocol];
+            options.WebSockets.DisconnectAfterErrorEvent = true;
         });
 
         await app.RunAsync();
+
+        void ConfigureBearer(JwtBearerOptions options)
+        {
+            options.Authority = authentication["Authority"];
+            options.Audience = authentication["Audience"];
+            options.MapInboundClaims = false;
+        }
     }
 }
