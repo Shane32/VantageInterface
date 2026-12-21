@@ -1,0 +1,185 @@
+using System.Collections.Concurrent;
+using System.Net.Http.Json;
+using System.Runtime.CompilerServices;
+using System.Security.Claims;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Threading.Channels;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using Xunit;
+
+namespace VantageInterface.Tests;
+
+public sealed partial class ControllerGraphQLTests
+{
+    [Fact]
+    public async Task LoadQueryReadsOnlyConfiguredLoadsOwnedByRequesterAsync()
+    {
+        await using var host = new ControllerTestHost();
+        using var client = host.CreateClient();
+        client.Timeout = TimeSpan.FromSeconds(10);
+        var homeId = await AddTestHomeAsync(client);
+
+        var unauthorized = await SendAsync(client, "bob", $$"""
+            { load(homeId: "{{homeId}}", loadId: 42) { level } }
+            """);
+        AssertError(unauthorized, "HOME_NOT_FOUND");
+
+        var unconfigured = await SendAsync(client, "alice", $$"""
+            { load(homeId: "{{homeId}}", loadId: 43) { level } }
+            """);
+        AssertError(unconfigured, "LOAD_NOT_FOUND");
+        Assert.Equal(0, host.Manager.ConnectCount);
+
+        var response = await SendAsync(client, "alice", $$"""
+            { load(homeId: "{{homeId}}", loadId: 42) { level } }
+            """);
+        Assert.False(response.TryGetProperty("errors", out _), response.ToString());
+        Assert.Equal(37.5f, response.GetProperty("data").GetProperty("load").GetProperty("level").GetSingle());
+        Assert.Equal(1, host.Manager.ConnectCount);
+        Assert.Equal("GETLOAD 42", Assert.Single(host.Manager.Controller.Writes));
+    }
+
+    private static async Task<string> AddTestHomeAsync(HttpClient client)
+    {
+        var response = await SendAsync(client, "alice", """
+            mutation { addHome(label: "Home", controllerAddress: "192.168.42.15", loadIds: [42]) { id } }
+            """);
+        Assert.False(response.TryGetProperty("errors", out _), response.ToString());
+        return response.GetProperty("data").GetProperty("addHome").GetProperty("id").GetString()!;
+    }
+
+    private static async Task<JsonElement> SendAsync(HttpClient client, string subject, string query)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/graphql") { Content = JsonContent.Create(new { query }) };
+        request.Headers.Add("Test-Subject", subject);
+        using var response = await client.SendAsync(request);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<JsonElement>();
+    }
+
+    private static void AssertError(JsonElement response, string code)
+    {
+        Assert.True(response.TryGetProperty("errors", out var errors), response.ToString());
+        Assert.Equal(code, errors[0].GetProperty("extensions").GetProperty("code").GetString());
+    }
+
+    private sealed class ControllerTestHost : WebApplicationFactory<VantageApi.Program>
+    {
+        private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("vantage-load-");
+        private string RegistryFile => Path.Combine(_directory.FullName, "homes.json");
+
+        public TestConnectionManager Manager { get; } = new();
+
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        {
+            builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?> {
+                ["Homes:FilePath"] = RegistryFile,
+                ["Homes:ControllerNetworks:0:Subject"] = "alice",
+                ["Homes:ControllerNetworks:0:Cidr"] = "192.168.42.0/24",
+            }));
+            builder.ConfigureTestServices(services => {
+                services.RemoveAll<VConnectionManager>();
+                services.AddSingleton<VConnectionManager>(_ => Manager);
+                services.AddAuthentication("Test")
+                    .AddScheme<AuthenticationSchemeOptions, TestAuthenticationHandler>("Test", _ => { });
+            });
+        }
+
+        public override async ValueTask DisposeAsync()
+        {
+            await base.DisposeAsync();
+            File.Delete(RegistryFile);
+            _directory.Delete();
+        }
+    }
+
+    private sealed class TestAuthenticationHandler(
+        IOptionsMonitor<AuthenticationSchemeOptions> options,
+        ILoggerFactory logger,
+        UrlEncoder encoder) : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
+    {
+        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+        {
+            var subject = Request.Headers["Test-Subject"].ToString();
+            if (string.IsNullOrWhiteSpace(subject))
+                return Task.FromResult(AuthenticateResult.NoResult());
+
+            var identity = new ClaimsIdentity([new Claim("sub", subject)], Scheme.Name);
+            return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme.Name)));
+        }
+    }
+
+    private sealed class TestConnectionManager : VConnectionManager
+    {
+        private int _connectCount;
+        public int ConnectCount => Volatile.Read(ref _connectCount);
+        public RecordingController Controller { get; } = new();
+
+        protected override Task<IVConnection> CreateNewConnectionAsync(string host, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Interlocked.Increment(ref _connectCount);
+            return Task.FromResult<IVConnection>(Controller);
+        }
+    }
+
+    private sealed class RecordingController : IVConnection
+    {
+        private readonly List<ChannelWriter<string>> _listeners = [];
+        private bool _connected = true;
+
+        public bool Connected => Volatile.Read(ref _connected);
+        public IAsyncEnumerable<string> AsyncNotifications => ListenAsync();
+        public ConcurrentQueue<string> Writes { get; } = new();
+
+        public Task WriteLineAsync(string text, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Writes.Enqueue(text);
+            if (text == "GETLOAD 42") {
+                lock (_listeners) {
+                    foreach (var listener in _listeners)
+                        listener.TryWrite("R:GETLOAD 42 37.5");
+                }
+            }
+            return Task.CompletedTask;
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            lock (_listeners) {
+                Volatile.Write(ref _connected, false);
+                foreach (var listener in _listeners)
+                    listener.TryComplete();
+                _listeners.Clear();
+            }
+            return ValueTask.CompletedTask;
+        }
+
+        private async IAsyncEnumerable<string> ListenAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            var notifications = Channel.CreateUnbounded<string>();
+            lock (_listeners) {
+                if (!Connected)
+                    yield break;
+                _listeners.Add(notifications.Writer);
+            }
+            try {
+                await foreach (var notification in notifications.Reader.ReadAllAsync(cancellationToken))
+                    yield return notification;
+            } finally {
+                lock (_listeners)
+                    _listeners.Remove(notifications.Writer);
+            }
+        }
+    }
+}
