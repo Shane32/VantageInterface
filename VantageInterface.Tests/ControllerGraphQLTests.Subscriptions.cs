@@ -32,6 +32,13 @@ public sealed partial class ControllerGraphQLTests
         await SubscribeAsync(socket, "first", firstHome, token);
         await SubscribeAsync(socket, "second", secondHome, token);
 
+        var snapshots = new HashSet<string>();
+        while (snapshots.Count < 2) {
+            var message = await ReceiveAsync(socket, token);
+            snapshots.Add(message.GetProperty("id").GetString()!);
+            Assert.Equal(37.5f, LoadUpdate(message).GetProperty("level").GetSingle());
+        }
+
         var firstController = host.Manager.Controller;
         var secondController = host.Manager.GetController("192.168.42.16");
         var expected = new Dictionary<string, (string HomeId, string LoadId, float Level)> {
@@ -138,6 +145,116 @@ public sealed partial class ControllerGraphQLTests
         await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, token);
     }
 
+    [Fact]
+    public async Task ActiveSubscriptionGetsCurrentLevelsAfterControllerReconnects()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var token = deadline.Token;
+        await using var host = new ControllerTestHost();
+        using var http = host.CreateClient();
+        var home = await AddTestHomeAsync(http);
+        using var socket = await ConnectAsync(host, "alice", token);
+        await SubscribeAsync(socket, "watch", home, token);
+
+        var initial = await ReceiveAsync(socket, token);
+        Assert.Equal("watch", initial.GetProperty("id").GetString());
+        Assert.Equal("42", LoadUpdate(initial).GetProperty("loadId").GetString());
+        Assert.Equal(37.5f, LoadUpdate(initial).GetProperty("level").GetSingle());
+        Assert.True(LoadUpdate(initial).GetProperty("controllerAvailable").GetBoolean());
+
+        var original = host.Manager.Controller;
+        var replacement = host.Manager.ReplaceController("192.168.42.15", 76.5f);
+        await original.DisposeAsync();
+
+        var offline = await ReceiveAsync(socket, token);
+        Assert.Equal("watch", offline.GetProperty("id").GetString());
+        Assert.False(LoadUpdate(offline).GetProperty("controllerAvailable").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, LoadUpdate(offline).GetProperty("level").ValueKind);
+
+        var recovered = await ReceiveAsync(socket, token);
+        Assert.Equal("watch", recovered.GetProperty("id").GetString());
+        Assert.Equal("42", LoadUpdate(recovered).GetProperty("loadId").GetString());
+        Assert.Equal(76.5f, LoadUpdate(recovered).GetProperty("level").GetSingle());
+        Assert.True(LoadUpdate(recovered).GetProperty("controllerAvailable").GetBoolean());
+        Assert.Equal("GETLOAD 42", Assert.Single(replacement.Writes));
+        Assert.Equal(2, host.Manager.ConnectCount);
+
+        replacement.Publish("S:LOAD 42 90");
+        var update = await ReceiveAsync(socket, token);
+        Assert.Equal("watch", update.GetProperty("id").GetString());
+        Assert.Equal(90f, LoadUpdate(update).GetProperty("level").GetSingle());
+        await SendSocketAsync(socket, new { id = "watch", type = "complete" }, token);
+        await WaitForIdleCloseAsync(host.Manager, replacement, token);
+        await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, token);
+    }
+
+    [Fact]
+    public async Task LargeInitialSnapshotIsPacedToSocketDelivery()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var token = deadline.Token;
+        var serializer = new SlowSocketSerializer();
+        await using var host = new ControllerTestHost(serializer);
+        using var http = host.CreateClient();
+        var loads = Enumerable.Range(1, 40).ToArray();
+        var home = await AddTestHomeAsync(http, "192.168.42.15", loads);
+        using var socket = await ConnectAsync(host, "alice", token);
+        await SubscribeAsync(socket, "slow", home, token);
+        try {
+            await serializer.Blocked.Task.WaitAsync(token);
+            Assert.Single(host.Manager.Controller.Writes);
+        } finally {
+            serializer.Release.TrySetResult();
+        }
+
+        var received = new HashSet<int>();
+        while (received.Count < loads.Length) {
+            var message = await ReceiveAsync(socket, token);
+            Assert.Equal("slow", message.GetProperty("id").GetString());
+            var update = LoadUpdate(message);
+            Assert.False(update.GetProperty("resubscribeRequired").GetBoolean());
+            Assert.True(update.GetProperty("controllerAvailable").GetBoolean());
+            Assert.True(received.Add(int.Parse(update.GetProperty("loadId").GetString()!)));
+            Assert.Equal(37.5f, update.GetProperty("level").GetSingle());
+        }
+        Assert.Equal(loads, received.Order());
+        Assert.Equal(loads.Length, host.Manager.Controller.Writes.Count);
+        await SendSocketAsync(socket, new { id = "slow", type = "complete" }, token);
+        await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, token);
+    }
+
+    [Fact]
+    public async Task LiveUpdateQueuedDuringInitialDeliveryFollowsSnapshotLevel()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var token = deadline.Token;
+        var serializer = new SlowSocketSerializer();
+        await using var host = new ControllerTestHost(serializer);
+        using var http = host.CreateClient();
+        var home = await AddTestHomeAsync(http);
+        using var socket = await ConnectAsync(host, "alice", token);
+        await SubscribeAsync(socket, "slow", home, token);
+        try {
+            await serializer.Blocked.Task.WaitAsync(token);
+            host.Manager.Controller.Publish("S:LOAD 42 91.5");
+        } finally {
+            serializer.Release.TrySetResult();
+        }
+
+        var initial = LoadUpdate(await ReceiveAsync(socket, token));
+        var changed = LoadUpdate(await ReceiveAsync(socket, token));
+        Assert.Equal(37.5f, initial.GetProperty("level").GetSingle());
+        Assert.Equal(91.5f, changed.GetProperty("level").GetSingle());
+        await SendSocketAsync(socket, new { id = "slow", type = "complete" }, token);
+        await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, token);
+    }
+
+    private static JsonElement LoadUpdate(JsonElement message)
+    {
+        Assert.Equal("next", message.GetProperty("type").GetString());
+        return message.GetProperty("payload").GetProperty("data").GetProperty("loadUpdates");
+    }
+
     private static async Task<WebSocket> ConnectAsync(ControllerTestHost host, string subject, CancellationToken cancellationToken)
     {
         var client = host.Server.CreateWebSocketClient();
@@ -160,7 +277,7 @@ public sealed partial class ControllerGraphQLTests
             id,
             type = "subscribe",
             payload = new { query = $$"""
-                subscription { loadUpdates(homeId: "{{homeId}}") { homeId loadId level resubscribeRequired } }
+                subscription { loadUpdates(homeId: "{{homeId}}") { homeId loadId level resubscribeRequired controllerAvailable } }
                 """ },
         }, cancellationToken);
 
