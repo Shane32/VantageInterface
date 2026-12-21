@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using Xunit;
 
@@ -14,6 +15,23 @@ public class LoadCommandTests
         await control.Set.LoadAsync(42, 35);
 
         Assert.Equal("LOAD 42 35", Assert.Single(connection.Writes));
+    }
+
+    [Fact]
+    public async Task RampLoadUsesTheProtocolDecimalSeparator()
+    {
+        var originalCulture = CultureInfo.CurrentCulture;
+        try {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("fr-FR");
+            await using var connection = new RecordingConnection();
+            await using var control = new VControl(connection);
+
+            await control.Set.LoadAsync(42, 35, 1.5f);
+
+            Assert.Equal("RAMPLOAD 42 35 1.5", Assert.Single(connection.Writes));
+        } finally {
+            CultureInfo.CurrentCulture = originalCulture;
+        }
     }
 
     private sealed class RecordingConnection : IVConnection

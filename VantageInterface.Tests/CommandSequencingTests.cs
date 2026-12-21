@@ -34,15 +34,131 @@ public class CommandSequencingTests
         Assert.False(manager.Connection.Writes.TryPeek(out _));
     }
 
+    [Fact]
+    public async Task CancellingWhileQueuedDoesNotWriteOrRetireConnectionAsync()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var callerCancellation = new CancellationTokenSource();
+        await using var manager = new FakeConnectionManager();
+        await using var lease = await manager.AcquireAsync("controller", timeout.Token);
+        await using var control = new VControl(lease);
+        var physical = manager.Connection;
+        var firstRead = control.Get.LoadAsync(42);
+        Assert.Equal("GETLOAD 42", await physical.Writes.ReadAsync(timeout.Token));
+
+        var cancelledRead = control.Get.LoadAsync(99, callerCancellation.Token);
+        callerCancellation.Cancel();
+
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelledRead.WaitAsync(timeout.Token));
+        Assert.Equal(callerCancellation.Token, error.CancellationToken);
+        Assert.True(physical.Connected);
+        Assert.False(physical.Writes.TryPeek(out _));
+
+        physical.Reply("R:GETLOAD 42 20");
+        Assert.Equal(20f, await firstRead.WaitAsync(timeout.Token));
+        var nextRead = control.Get.LoadAsync(42);
+        Assert.Equal("GETLOAD 42", await physical.Writes.ReadAsync(timeout.Token));
+        physical.Reply("R:GETLOAD 42 80");
+        Assert.Equal(80f, await nextRead.WaitAsync(timeout.Token));
+        Assert.Equal(1, manager.ConnectCount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CommandDeadlineRetiresConnectionWhileWaitingDuringSendOrReplyAsync(bool blockWrite)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var finishWrite = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var physical = new BroadcastConnection(finishWrite: blockWrite ? _ => finishWrite.Task : null);
+        await using var manager = new FakeConnectionManager(physical);
+        await using var lease = await manager.AcquireAsync("controller", timeout.Token);
+        await using var control = new VControl(lease, TimeSpan.FromMilliseconds(200));
+
+        try {
+            var read = control.Get.LoadAsync(42);
+            Assert.Equal("GETLOAD 42", await physical.Writes.ReadAsync(timeout.Token));
+            await Assert.ThrowsAsync<TimeoutException>(() => read.WaitAsync(timeout.Token));
+            Assert.False(physical.Connected);
+        } finally {
+            finishWrite.TrySetResult();
+        }
+
+        await using var replacementLease = await manager.AcquireAsync("controller", timeout.Token);
+        await using var replacement = new VControl(replacementLease);
+        var next = replacement.Get.LoadAsync(42);
+        Assert.Equal("GETLOAD 42", await manager.Connection.Writes.ReadAsync(timeout.Token));
+        physical.Reply("R:GETLOAD 42 10");
+        Assert.False(next.IsCompleted);
+        manager.Connection.Reply("R:GETLOAD 42 75");
+        Assert.Equal(75f, await next.WaitAsync(timeout.Token));
+        Assert.Equal(2, manager.ConnectCount);
+    }
+
+    [Fact]
+    public async Task PostWriteCancellationEvictsOnlyOldGenerationBeforeItsCloseFinishesAsync()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var callerCancellation = new CancellationTokenSource();
+        var finishClose = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var physical = new BroadcastConnection(finishClose: finishClose.Task);
+        await using var manager = new FakeConnectionManager(physical);
+        await using var lease = await manager.AcquireAsync("controller", timeout.Token);
+        await using var control = new VControl(lease);
+        var interrupted = control.Get.LoadAsync(42, callerCancellation.Token);
+
+        try {
+            Assert.Equal("GETLOAD 42", await physical.Writes.ReadAsync(timeout.Token));
+            callerCancellation.Cancel();
+            await physical.Closing.Task.WaitAsync(timeout.Token);
+            Assert.True(physical.Connected);
+
+            await using var replacementLease = await manager.AcquireAsync("controller", timeout.Token);
+            await using var replacement = new VControl(replacementLease);
+            var nextRead = replacement.Get.LoadAsync(42);
+            Assert.Equal("GETLOAD 42", await manager.Connection.Writes.ReadAsync(timeout.Token));
+
+            physical.Reply("R:GETLOAD 42 10");
+            Assert.False(nextRead.IsCompleted);
+            manager.Connection.Reply("R:GETLOAD 42 95");
+            Assert.Equal(95f, await nextRead.WaitAsync(timeout.Token));
+        } finally {
+            finishClose.TrySetResult();
+        }
+
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => interrupted.WaitAsync(timeout.Token));
+        Assert.Equal(callerCancellation.Token, error.CancellationToken);
+        Assert.False(physical.Connected);
+        Assert.True(manager.Connection.Connected);
+        Assert.Equal(2, manager.ConnectCount);
+    }
+
+    [Fact]
+    public async Task TransportCancellationKeepsItsOwnCancellationTokenAsync()
+    {
+        using var transportCancellation = new CancellationTokenSource();
+        transportCancellation.Cancel();
+        var physical = new BroadcastConnection(finishWrite: _ => Task.FromCanceled(transportCancellation.Token));
+        await using var control = new VControl(physical);
+
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => control.Get.LoadAsync(42));
+
+        Assert.Equal(transportCancellation.Token, error.CancellationToken);
+        Assert.False(physical.Connected);
+    }
+
     private sealed class FakeConnectionManager : VConnectionManager
     {
-        public BroadcastConnection Connection { get; } = new();
+        public FakeConnectionManager(BroadcastConnection? connection = null) => Connection = connection ?? new();
+
+        public BroadcastConnection Connection { get; private set; }
         public int ConnectCount { get; private set; }
 
         protected override Task<IVConnection> CreateNewConnectionAsync(string host, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            ConnectCount++;
+            if (++ConnectCount > 1)
+                Connection = new();
             return Task.FromResult<IVConnection>(Connection);
         }
     }
@@ -51,14 +167,27 @@ public class CommandSequencingTests
     {
         private readonly Channel<string> _writes = Channel.CreateUnbounded<string>();
         private readonly List<ChannelWriter<string>> _listeners = new();
+        private readonly Func<CancellationToken, Task>? _finishWrite;
+        private readonly Task? _finishClose;
         private bool _connected = true;
+
+        public BroadcastConnection(Func<CancellationToken, Task>? finishWrite = null, Task? finishClose = null)
+        {
+            _finishWrite = finishWrite;
+            _finishClose = finishClose;
+        }
 
         public bool Connected => Volatile.Read(ref _connected);
         public IAsyncEnumerable<string> AsyncNotifications => ReadAsync();
         public ChannelReader<string> Writes => _writes.Reader;
+        public TaskCompletionSource Closing { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public Task WriteLineAsync(string text, CancellationToken cancellationToken)
-            => _writes.Writer.WriteAsync(text, cancellationToken).AsTask();
+        public async Task WriteLineAsync(string text, CancellationToken cancellationToken)
+        {
+            await _writes.Writer.WriteAsync(text, cancellationToken);
+            if (_finishWrite != null)
+                await _finishWrite(cancellationToken);
+        }
 
         public void Reply(string response)
         {
@@ -68,8 +197,12 @@ public class CommandSequencingTests
             }
         }
 
-        public ValueTask DisposeAsync()
+        public async ValueTask DisposeAsync()
         {
+            Closing.TrySetResult();
+            if (_finishClose != null)
+                await _finishClose;
+
             lock (_listeners) {
                 Volatile.Write(ref _connected, false);
                 foreach (var listener in _listeners)
@@ -78,7 +211,6 @@ public class CommandSequencingTests
             }
 
             _writes.Writer.TryComplete();
-            return ValueTask.CompletedTask;
         }
 
         private async IAsyncEnumerable<string> ReadAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)

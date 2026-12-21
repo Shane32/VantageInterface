@@ -99,7 +99,7 @@ public partial class VConnectionManager : IAsyncDisposable
 
                 if (!_connections.TryGetValue(host, out info!)) {
                     // Publish the pending connection before calling the connection factory.
-                    info = new VConnectionInfo(host, _utcNow);
+                    info = new VConnectionInfo(this, host, _utcNow);
                     lease = info.AcquireAsync(cancellationToken);
                     _connections.Add(host, info);
                     startConnection = true;
@@ -180,6 +180,9 @@ public partial class VConnectionManager : IAsyncDisposable
 
     internal static IVConnection GetPhysicalConnection(IVConnection connection)
         => connection is VConnectionMapper mapper ? mapper.Connection : connection;
+
+    internal static ValueTask InvalidateConnectionAsync(IVConnection connection)
+        => connection is VConnectionMapper mapper ? new ValueTask(mapper.Entry.InvalidateAsync()) : connection.DisposeAsync();
 
     /// <summary>
     /// Maps a virtual connection to a real connection.

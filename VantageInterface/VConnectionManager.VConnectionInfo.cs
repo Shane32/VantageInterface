@@ -7,19 +7,23 @@ public partial class VConnectionManager
         private readonly object _gate = new();
         private readonly TaskCompletionSource<IVConnection> _connection = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource<bool> _connectFinished = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly VConnectionManager _manager;
         private readonly Func<DateTime> _utcNow;
         private bool _retired;
         private int _connectionCount;
         private DateTime _lastReleasedUtc;
 
-        public VConnectionInfo(string host, Func<DateTime> utcNow)
+        public VConnectionInfo(VConnectionManager manager, string host, Func<DateTime> utcNow)
         {
+            _manager = manager;
             Host = host;
             _utcNow = utcNow;
             _lastReleasedUtc = utcNow();
         }
 
         public string Host { get; }
+
+        public Task InvalidateAsync() => _manager.RetireConnectionAsync(this);
 
         private bool ConnectFailed => _connection.Task.IsFaulted || _connection.Task.IsCanceled;
 
