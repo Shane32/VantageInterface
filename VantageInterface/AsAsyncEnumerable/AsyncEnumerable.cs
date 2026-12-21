@@ -188,7 +188,7 @@ internal static partial class AsyncEnumerable
             }
         }
 
-        private Task Resume()
+        private Task<bool> Resume()
         {
             TaskCompletionSource<bool>? newSignal = null;
 

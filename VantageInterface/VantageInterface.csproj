@@ -3,12 +3,12 @@
   <PropertyGroup>
     <TargetFrameworks>netstandard2.0;netstandard2.1;net6.0;net7.0</TargetFrameworks>
     <LangVersion>latest</LangVersion>
-    <EnableNETAnalyzers>true</EnableNETAnalyzers>
-    <AnalysisLevel>6.0</AnalysisLevel>
-    <AnalysisMode>recommended</AnalysisMode>
-    <WarningsAsErrors>$(WarningsAsErrors);CA2007</WarningsAsErrors>
-    <WarningsNotAsErrors>$(WarningsNotAsErrors)</WarningsNotAsErrors>
-    <NoWarn>$(NoWarn);IDE0053</NoWarn>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <WarningsAsErrors>$(WarningsAsErrors);CA2007;CS1591</WarningsAsErrors>
+    <!-- CA1510 recommends ArgumentNullException.ThrowIfNull, which is unavailable on the .NET Standard targets. -->
+    <NoWarn>$(NoWarn);CA1510</NoWarn>
+    <!-- CA1513 recommends ObjectDisposedException.ThrowIf, which is unavailable on the .NET Standard and .NET 6 targets. -->
+    <NoWarn>$(NoWarn);CA1513</NoWarn>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
@@ -20,6 +20,6 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="VantageInterface.Tests" />
-    <Using Include="System.Globalization"/>
+    <Using Include="System.Globalization" />
   </ItemGroup>
 </Project>

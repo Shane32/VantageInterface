@@ -16,12 +16,12 @@ namespace VantageInterface.Tests;
 
 public sealed class GraphQLWebSocketTests
 {
-    private const string Issuer = "https://issuer.example";
-    private const string Audience = "vantage-test";
-    private static readonly SymmetricSecurityKey SigningKey = new(RandomNumberGenerator.GetBytes(32));
+    private const string ISSUER = "https://issuer.example";
+    private const string AUDIENCE = "vantage-test";
+    private static readonly SymmetricSecurityKey _signingKey = new(RandomNumberGenerator.GetBytes(32));
 
     [Fact]
-    public async Task InitializationAuthenticatesAndRunsGraphQLOperation()
+    public async Task InitializationAuthenticatesAndRunsGraphQLOperationAsync()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await using var host = new WebApplicationFactory<VantageApi.Program>();
@@ -34,7 +34,7 @@ public sealed class GraphQLWebSocketTests
     }
 
     [Fact]
-    public async Task StreamErrorCompletesOnlyTheFailedOperation()
+    public async Task StreamErrorCompletesOnlyTheFailedOperationAsync()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await using var host = new WebApplicationFactory<VantageApi.Program>();
@@ -59,7 +59,7 @@ public sealed class GraphQLWebSocketTests
     [Theory]
     [InlineData(null)]
     [InlineData("Bearer invalid-token")]
-    public async Task InitializationRejectsUnauthorizedConnections(string? authorization)
+    public async Task InitializationRejectsUnauthorizedConnectionsAsync(string? authorization)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await using var host = new WebApplicationFactory<VantageApi.Program>();
@@ -79,9 +79,9 @@ public sealed class GraphQLWebSocketTests
             services.Configure<JwtBearerOptions>("WebSocketBearer", options => {
                 options.Configuration = new OpenIdConnectConfiguration();
                 options.TokenValidationParameters = new TokenValidationParameters {
-                    ValidIssuer = Issuer,
-                    ValidAudience = Audience,
-                    IssuerSigningKey = SigningKey,
+                    ValidIssuer = ISSUER,
+                    ValidAudience = AUDIENCE,
+                    IssuerSigningKey = _signingKey,
                 };
             });
             configure?.Invoke(services);
@@ -96,8 +96,8 @@ public sealed class GraphQLWebSocketTests
 
     private static async Task AuthenticateAsync(WebSocket socket, CancellationToken cancellationToken)
     {
-        var token = new JwtSecurityToken(Issuer, Audience, expires: DateTime.UtcNow.AddMinutes(5),
-            signingCredentials: new SigningCredentials(SigningKey, SecurityAlgorithms.HmacSha256));
+        var token = new JwtSecurityToken(ISSUER, AUDIENCE, expires: DateTime.UtcNow.AddMinutes(5),
+            signingCredentials: new SigningCredentials(_signingKey, SecurityAlgorithms.HmacSha256));
         var encodedToken = new JwtSecurityTokenHandler().WriteToken(token);
 
         Assert.Equal("graphql-transport-ws", socket.SubProtocol);

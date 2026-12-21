@@ -9,6 +9,16 @@ permissions:
   contents: read
 
 jobs:
+  format:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet restore VantageInterface.sln
+      - run: dotnet format VantageInterface.sln --severity warn --verify-no-changes --no-restore
+
   build-and-test:
     runs-on: ubuntu-latest
     steps:

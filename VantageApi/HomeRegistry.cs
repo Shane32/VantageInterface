@@ -3,7 +3,7 @@ using Microsoft.Extensions.Options;
 
 namespace VantageApi;
 
-public sealed class HomeRegistry(
+public sealed partial class HomeRegistry(
     IOptions<HomeRegistryOptions> options,
     IWebHostEnvironment environment,
     ILogger<HomeRegistry> logger) : IAsyncDisposable
@@ -99,11 +99,14 @@ public sealed class HomeRegistry(
             try {
                 File.Delete(temporaryPath);
             } catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) {
-                logger.LogWarning(exception, "Failed to clean up a temporary Vantage home registry file.");
+                LogTemporaryFileCleanupFailure(logger, exception);
             }
             throw;
         }
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Failed to clean up a temporary Vantage home registry file.")]
+    private static partial void LogTemporaryFileCleanupFailure(ILogger logger, Exception exception);
 
     private sealed record OwnedHome(string Subject, Home Home);
 }

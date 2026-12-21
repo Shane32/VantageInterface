@@ -2,10 +2,11 @@ using System.Diagnostics;
 
 namespace VantageInterface;
 
+/// <summary>Sends commands and dispatches typed events for a Vantage controller.</summary>
+/// <remarks>The caller owns the supplied connection. Keep the control and its connection alive while listening for events, then dispose the control before releasing the connection.</remarks>
 public class VControl : IAsyncDisposable
 {
     private static readonly TimeSpan _defaultCommandTimeout = TimeSpan.FromSeconds(10);
-    //private variables
     private readonly IVConnection _connection;
     private readonly VCommandReplies _commandReplies;
     private readonly CancellationTokenSource _cancellationTokenSource = new();
@@ -16,22 +17,36 @@ public class VControl : IAsyncDisposable
     private bool _lifetimeDisposed;
     private bool _connected => !_lifetime.IsCancellationRequested;
 
-    //properties
+    /// <summary>Gets the commands for running tasks, simulating button actions, and sending raw commands.</summary>
     public VControlExecute Execute { get; }
+
+    /// <summary>Gets the commands for reading or requesting controller and device state.</summary>
     public VControlGet Get { get; }
+
+    /// <summary>Gets the commands for setting device state and variables.</summary>
     public VControlSet Set { get; }
 
-    //events
+    /// <summary>Occurs when the controller reports a load level or replies to a load read.</summary>
     public event EventHandler<VLoadEventArgs>? OnLoadUpdate;
+
+    /// <summary>Occurs when the controller reports an LED state or replies to an LED read.</summary>
     public event EventHandler<VLedEventArgs>? OnLedUpdate;
+
+    /// <summary>Occurs when the controller reports a task state or replies to a task read.</summary>
     public event EventHandler<VTaskEventArgs>? OnTaskUpdate;
+
+    /// <summary>Occurs when the controller reports a button press or release.</summary>
     public event EventHandler<VButtonEventArgs>? OnButtonUpdate;
+
+    /// <summary>Occurs when the controller replies to a thermostat temperature or setpoint request.</summary>
     public event EventHandler<VTemperatureSensorEventArgs>? OnTemperatureSensorUpdate;
+
+    /// <summary>Occurs when the control stops receiving events from the controller.</summary>
     public event EventHandler<EventArgs>? OnDisconnected;
 
-    /// <summary>
-    /// Initializes a new instance.
-    /// </summary>
+    /// <summary>Creates a control and begins listening for events.</summary>
+    /// <param name="connection">The connected controller transport owned by the caller.</param>
+    /// <exception cref="ArgumentException">The connection is closed.</exception>
     public VControl(IVConnection connection) : this(connection, _defaultCommandTimeout)
     {
     }
@@ -137,6 +152,8 @@ public class VControl : IAsyncDisposable
         bool StartsWith(string value) => ret.StartsWith(value, StringComparison.Ordinal);
     }
 
+    /// <summary>Stops listening for controller events and releases the control's resources.</summary>
+    /// <returns>A task that completes when event listening has stopped.</returns>
     public async ValueTask DisposeAsync()
     {
         StopListening();
@@ -152,8 +169,11 @@ public class VControl : IAsyncDisposable
 
     internal async Task<string> WaitForAsync(string commandToSend, string commandToWaitFor, CancellationToken cancellationToken = default)
     {
+#pragma warning disable CA1865 // The char overload of EndsWith is unavailable on .NET Standard 2.0.
         if (!commandToWaitFor.EndsWith(" ", StringComparison.Ordinal))
             commandToWaitFor += " ";
+#pragma warning restore CA1865
+
         if (!_connected)
             throw new ObjectDisposedException(nameof(VControl));
 

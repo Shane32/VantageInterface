@@ -4,7 +4,8 @@ namespace VantageApi;
 
 public sealed class Subscription
 {
-    public static async Task<IObservable<LoadUpdate>> LoadUpdates(
+    [Name("loadUpdates")]
+    public static async Task<IObservable<LoadUpdate>> LoadUpdatesAsync(
         [Id] Guid homeId, [FromServices] HomeRegistry registry, [FromServices] ControllerEndpointPolicy endpoints,
         [FromServices] ControllerSessions sessions, [FromServices] HomeActivity activity,
         IResolveFieldContext context, CancellationToken cancellationToken)

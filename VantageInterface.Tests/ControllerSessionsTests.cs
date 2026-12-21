@@ -9,7 +9,7 @@ namespace VantageInterface.Tests;
 public sealed class ControllerSessionsTests
 {
     [Fact]
-    public async Task DemandSharesAControlAndReleasesTheLastLeaseForIdleEviction()
+    public async Task DemandSharesAControlAndReleasesTheLastLeaseForIdleEvictionAsync()
     {
         var now = DateTime.UtcNow;
         var config = new ConcurrentDictionary<string, FakeConnection>();
@@ -41,7 +41,7 @@ public sealed class ControllerSessionsTests
     }
 
     [Fact]
-    public async Task ACancelledWaiterDoesNotCancelAnotherDemandOnThePendingSession()
+    public async Task ACancelledWaiterDoesNotCancelAnotherDemandOnThePendingSessionAsync()
     {
         var pending = new TaskCompletionSource<IVConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var manager = new FakeManager(() => DateTime.UtcNow, (_, cancellationToken) => pending.Task.WaitAsync(cancellationToken));
@@ -62,7 +62,7 @@ public sealed class ControllerSessionsTests
     }
 
     [Fact]
-    public async Task ReleasingTheDisconnectedGenerationKeepsItsReplacementActive()
+    public async Task ReleasingTheDisconnectedGenerationKeepsItsReplacementActiveAsync()
     {
         var opened = new ConcurrentQueue<FakeConnection>();
         await using var manager = new FakeManager(() => DateTime.UtcNow, (_, _) => {
@@ -86,7 +86,7 @@ public sealed class ControllerSessionsTests
     }
 
     [Fact]
-    public async Task ShutdownReleasesOutstandingDemandAndRejectsNewAcquisitions()
+    public async Task ShutdownReleasesOutstandingDemandAndRejectsNewAcquisitionsAsync()
     {
         var now = DateTime.UtcNow;
         var connection = new FakeConnection();

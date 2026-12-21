@@ -3,7 +3,7 @@ using System.Diagnostics;
 namespace VantageInterface;
 
 /// <summary>
-/// Multiplexes connections to the same Vantage host.
+/// Shares connections by Vantage host and closes idle connections after their leases are released.
 /// </summary>
 public partial class VConnectionManager : IAsyncDisposable
 {
@@ -20,7 +20,7 @@ public partial class VConnectionManager : IAsyncDisposable
     private Task? _shutdownTask;
 
     /// <summary>
-    /// Initializes a new instance.
+    /// Initializes a connection manager and starts its idle connection checks.
     /// </summary>
     public VConnectionManager() : this(() => DateTime.UtcNow)
     {
@@ -78,9 +78,11 @@ public partial class VConnectionManager : IAsyncDisposable
     }
 
     /// <summary>
-    /// Acquires a connection to the specified host.
-    /// Release the returned connection with <see cref="IAsyncDisposable.DisposeAsync"/> when finished.
+    /// Acquires a lease on the shared connection to a controller.
     /// </summary>
+    /// <param name="host">The hostname or IP address of the controller.</param>
+    /// <param name="cancellationToken">A token that cancels this caller's wait for the lease.</param>
+    /// <returns>A connection lease to release with <see cref="IAsyncDisposable.DisposeAsync"/>.</returns>
     /// <remarks>
     /// Cancellation stops only this caller's wait. The shared connection attempt has a ten-second deadline.
     /// </remarks>
@@ -125,6 +127,8 @@ public partial class VConnectionManager : IAsyncDisposable
     /// Closes the physical connection used by the lease and lets the next acquisition open a replacement.
     /// A lease from a different manager or an already closed connection has no effect.
     /// </summary>
+    /// <param name="lease">The lease that identifies the connection to close.</param>
+    /// <returns>A task that completes when the connection has closed.</returns>
     public ValueTask InvalidateAsync(IVConnection lease)
     {
         if (lease == null)
@@ -138,6 +142,8 @@ public partial class VConnectionManager : IAsyncDisposable
     /// <summary>
     /// Closes the current connection for the endpoint when it has no active or pending leases.
     /// </summary>
+    /// <param name="endpoint">The hostname or IP address used when acquiring the connection.</param>
+    /// <returns>A task that completes when the endpoint's idle connection has closed, if present.</returns>
     public ValueTask CloseIdleAsync(string endpoint)
     {
         if (endpoint == null)
@@ -202,6 +208,9 @@ public partial class VConnectionManager : IAsyncDisposable
     /// <summary>
     /// Creates a new connection to the specified host.
     /// </summary>
+    /// <param name="host">The hostname or IP address of the controller.</param>
+    /// <param name="cancellationToken">A token that cancels the connection attempt.</param>
+    /// <returns>The open connection.</returns>
     /// <remarks>The cancellation token covers the manager's deadline and shutdown.</remarks>
     protected virtual async Task<IVConnection> CreateNewConnectionAsync(string host, CancellationToken cancellationToken)
         => await VConnection.ConnectAsync(host, cancellationToken).ConfigureAwait(false);
@@ -218,25 +227,24 @@ public partial class VConnectionManager : IAsyncDisposable
     /// </summary>
     private class VConnectionMapper : IVConnection
     {
-        private readonly IVConnection _vConnection;
         private Action? _disposeAction;
 
         public VConnectionMapper(IVConnection vConnection, VConnectionInfo entry, Action disposeAction)
         {
-            _vConnection = vConnection;
+            Connection = vConnection;
             Entry = entry;
             _disposeAction = disposeAction;
         }
 
         public VConnectionInfo Entry { get; }
 
-        public bool Connected => _vConnection.Connected;
+        public bool Connected => Connection.Connected;
 
-        public IVConnection Connection => _vConnection;
+        public IVConnection Connection { get; }
 
-        public IAsyncEnumerable<string> AsyncNotifications => _vConnection.AsyncNotifications;
+        public IAsyncEnumerable<string> AsyncNotifications => Connection.AsyncNotifications;
 
-        public Task WriteLineAsync(string text, CancellationToken cancellationToken) => _vConnection.WriteLineAsync(text, cancellationToken);
+        public Task WriteLineAsync(string text, CancellationToken cancellationToken) => Connection.WriteLineAsync(text, cancellationToken);
 
         public ValueTask DisposeAsync()
         {
@@ -248,6 +256,7 @@ public partial class VConnectionManager : IAsyncDisposable
     /// <summary>
     /// Cancels pending connections and waits for them and the idle sweep to finish shutting down.
     /// </summary>
+    /// <returns>A task that completes when the manager has shut down and closed its connections.</returns>
     public ValueTask DisposeAsync()
     {
         GC.SuppressFinalize(this);

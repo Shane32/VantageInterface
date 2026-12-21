@@ -1,19 +1,25 @@
 namespace VantageInterface;
 
+/// <summary>
+/// Represents a direct connection or a shared connection lease for a Vantage controller.
+/// </summary>
 public interface IVConnection : IAsyncDisposable
 {
     /// <summary>
-    /// Indicates if the instance is connected to the Vantage processor.
+    /// Gets whether the connection to the controller is open.
     /// </summary>
-    bool Connected { get; }
+    public bool Connected { get; }
 
     /// <summary>
-    /// Returns an <see cref="IAsyncEnumerable{T}"/> that can be used to listen for lines of text from the Vantage processor.
+    /// Gets an asynchronous stream of incoming protocol lines, including replies and status notifications.
     /// </summary>
-    IAsyncEnumerable<string> AsyncNotifications { get; }
+    public IAsyncEnumerable<string> AsyncNotifications { get; }
 
     /// <summary>
-    /// Sends a line of text to the connected Vantage processor.
+    /// Sends a protocol line to the controller.
     /// </summary>
-    Task WriteLineAsync(string text, CancellationToken cancellationToken);
+    /// <param name="text">The line to send, without its line terminator.</param>
+    /// <param name="cancellationToken">A token that cancels the caller's wait for the send.</param>
+    /// <returns>A task that completes once the line has been sent.</returns>
+    public Task WriteLineAsync(string text, CancellationToken cancellationToken);
 }

@@ -7,7 +7,7 @@ public class ConnectionManagerShutdownTests
     private static readonly TimeSpan _testTimeout = TimeSpan.FromSeconds(5);
 
     [Fact]
-    public async Task ShutdownCancelsPendingConnect()
+    public async Task ShutdownCancelsPendingConnectAsync()
     {
         var connectStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var manager = new TestConnectionManager(async cancellationToken => {
@@ -21,11 +21,11 @@ public class ConnectionManagerShutdownTests
         await manager.DisposeAsync().AsTask().WaitAsync(_testTimeout);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => acquisition);
-        Assert.Throws<ObjectDisposedException>(() => { _ = manager.AcquireAsync("controller", default); });
+        Assert.Throws<ObjectDisposedException>(() => { _ = manager.AcquireAsync("controller", default).AsTask(); });
     }
 
     [Fact]
-    public async Task ShutdownAwaitsLateConnectAndDisposesItOnce()
+    public async Task ShutdownAwaitsLateConnectAndDisposesItOnceAsync()
     {
         var connect = new TaskCompletionSource<IVConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
         var finishDisposal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -51,7 +51,7 @@ public class ConnectionManagerShutdownTests
     }
 
     [Fact]
-    public async Task IdleSweepKeepsSocketOpenUntilGracePeriodAfterLastLease()
+    public async Task IdleSweepKeepsSocketOpenUntilGracePeriodAfterLastLeaseAsync()
     {
         var utcNow = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         var connection = new TestConnection();
@@ -75,7 +75,7 @@ public class ConnectionManagerShutdownTests
     }
 
     [Fact]
-    public async Task IdleCloseFailureDoesNotStopLaterSweeps()
+    public async Task IdleCloseFailureDoesNotStopLaterSweepsAsync()
     {
         var utcNow = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         var firstConnection = new TestConnection(Task.FromException(new InvalidOperationException("Close failed.")));
@@ -99,7 +99,7 @@ public class ConnectionManagerShutdownTests
     }
 
     [Fact]
-    public async Task AwaitedShutdownReportsCloseFailureAfterClosingOtherConnections()
+    public async Task AwaitedShutdownReportsCloseFailureAfterClosingOtherConnectionsAsync()
     {
         var expected = new InvalidOperationException("Close failed.");
         var firstConnection = new TestConnection(Task.FromException(expected));
@@ -117,7 +117,7 @@ public class ConnectionManagerShutdownTests
     }
 
     [Fact]
-    public async Task ConcurrentAcquisitionsReplaceDeadSocketOnceAndReuseReplacement()
+    public async Task ConcurrentAcquisitionsReplaceDeadSocketOnceAndReuseReplacementAsync()
     {
         var firstConnection = new TestConnection();
         var replacement = new TestConnection();
@@ -145,7 +145,7 @@ public class ConnectionManagerShutdownTests
     }
 
     [Fact]
-    public async Task InvalidatingStaleLeaseLeavesReplacementAndUnrelatedHostOpen()
+    public async Task InvalidatingStaleLeaseLeavesReplacementAndUnrelatedHostOpenAsync()
     {
         var firstConnection = new TestConnection();
         var otherConnection = new TestConnection();
@@ -171,7 +171,7 @@ public class ConnectionManagerShutdownTests
     }
 
     [Fact]
-    public async Task ManagerIgnoresLeaseFromAnotherManager()
+    public async Task ManagerIgnoresLeaseFromAnotherManagerAsync()
     {
         var connection = new TestConnection();
         var otherConnection = new TestConnection();
@@ -189,7 +189,7 @@ public class ConnectionManagerShutdownTests
     }
 
     [Fact]
-    public async Task ShutdownAwaitsAnInvalidatedConnectionClosingOutsideManagerLock()
+    public async Task ShutdownAwaitsAnInvalidatedConnectionClosingOutsideManagerLockAsync()
     {
         var finishDisposal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var firstConnection = new TestConnection(finishDisposal.Task);
@@ -218,7 +218,7 @@ public class ConnectionManagerShutdownTests
     }
 
     [Fact]
-    public async Task PreCancelledAcquisitionDoesNotStartConnection()
+    public async Task PreCancelledAcquisitionDoesNotStartConnectionAsync()
     {
         using var callerCancellation = new CancellationTokenSource();
         callerCancellation.Cancel();
@@ -240,7 +240,7 @@ public class ConnectionManagerShutdownTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task CancellingEitherWaiterKeepsSharedConnectionAndReleasesItsReservation(bool cancelFirst)
+    public async Task CancellingEitherWaiterKeepsSharedConnectionAndReleasesItsReservationAsync(bool cancelFirst)
     {
         using var callerCancellation = new CancellationTokenSource();
         var pendingConnection = new TaskCompletionSource<IVConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -276,7 +276,7 @@ public class ConnectionManagerShutdownTests
     }
 
     [Fact]
-    public async Task ConnectDeadlineAllowsRetryAndDisposesLateSocket()
+    public async Task ConnectDeadlineAllowsRetryAndDisposesLateSocketAsync()
     {
         var firstAttempt = new TaskCompletionSource<IVConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
         var lateConnection = new TestConnection();

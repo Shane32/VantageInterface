@@ -51,7 +51,8 @@ public sealed class HomeRegistryTests
             Assert.Equal(homeId, aliceHome.GetProperty("id").GetString());
             Assert.Equal("Main home", aliceHome.GetProperty("label").GetString());
             Assert.Equal("192.168.42.15", aliceHome.GetProperty("controllerAddress").GetString());
-            Assert.Equal(new[] { 42, 43 }, aliceHome.GetProperty("loadIds").EnumerateArray().Select(value => value.GetInt32()));
+            Assert.Collection(aliceHome.GetProperty("loadIds").EnumerateArray(),
+                first => Assert.Equal(42, first.GetInt32()), second => Assert.Equal(43, second.GetInt32()));
 
             var bobHomes = await GraphQLAsync(restartedClient, "bob", "{ homes { label } }");
             Assert.False(bobHomes.TryGetProperty("errors", out _), bobHomes.ToString());

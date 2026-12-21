@@ -3,20 +3,18 @@ using System.Collections;
 namespace VantageInterface;
 
 /// <summary>
-/// A set implementation optimized for concurrently enumerating a short list of elements.
-/// Adding or removing elements is a slow O(N) operation, and may not immediately be
-/// reflected within threads running on separate processors in a multi-processor system.
-/// Additionally, changes to the set will not be reflected in
-/// any concurrently running enumerations.
+/// A thread-safe set optimized for enumerating a small number of items. Each enumeration uses a snapshot of the set.
 /// </summary>
+/// <typeparam name="T">The type of item in the set.</typeparam>
 public class ConcurrentSet<T> : IEnumerable<T>
 {
     private volatile T[] _items = Array.Empty<T>();
     private readonly object _syncLock = new();
 
     /// <summary>
-    /// Adds an object to the <see cref="ConcurrentSet{T}"/>.
+    /// Adds an item if it is absent from the set.
     /// </summary>
+    /// <param name="item">The item to add.</param>
     public void Add(T item)
     {
         lock (_syncLock) {
@@ -31,8 +29,10 @@ public class ConcurrentSet<T> : IEnumerable<T>
     }
 
     /// <summary>
-    /// Removes an object from the <see cref="ConcurrentSet{T}"/>, returning <see langword="true"/> if the object was successfully removed.
+    /// Removes an item from the set.
     /// </summary>
+    /// <param name="item">The item to remove.</param>
+    /// <returns><see langword="true"/> if the item was removed.</returns>
     public bool Remove(T item)
     {
         lock (_syncLock) {
@@ -49,7 +49,10 @@ public class ConcurrentSet<T> : IEnumerable<T>
         }
     }
 
-    /// <inheritdoc/>
+    /// <summary>
+    /// Returns an enumerator over a snapshot of the set.
+    /// </summary>
+    /// <returns>An enumerator for the items in the snapshot.</returns>
     public IEnumerator<T> GetEnumerator() => ((IEnumerable<T>)_items).GetEnumerator();
 
     IEnumerator IEnumerable.GetEnumerator() => _items.GetEnumerator();

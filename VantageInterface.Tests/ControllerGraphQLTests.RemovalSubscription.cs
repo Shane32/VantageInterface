@@ -9,7 +9,7 @@ namespace VantageInterface.Tests;
 public sealed partial class ControllerGraphQLTests
 {
     [Fact]
-    public async Task RemoveHomeEndsOnlyItsSubscriptionOnASharedController()
+    public async Task RemoveHomeEndsOnlyItsSubscriptionOnASharedControllerAsync()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var token = deadline.Token;
@@ -83,7 +83,7 @@ public sealed partial class ControllerGraphQLTests
     }
 
     [Fact]
-    public async Task RemoveHomeDrainsAnInFlightSnapshotWithoutDisconnectingTheSharedController()
+    public async Task RemoveHomeDrainsAnInFlightSnapshotWithoutDisconnectingTheSharedControllerAsync()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var token = deadline.Token;
