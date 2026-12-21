@@ -18,8 +18,16 @@ public sealed class Program
                 options.Events.OnMessageReceived = WebSocketAuthentication.ReceiveTokenAsync;
             });
         builder.Services.AddAuthorization();
+        builder.Services.AddOptions<HomeRegistryOptions>()
+            .BindConfiguration("Homes")
+            .Validate(options => !string.IsNullOrWhiteSpace(options.FilePath), "A home registry file path is required.")
+            .Validate(options => options.ControllerNetworks.All(ControllerEndpointPolicy.IsValidRule),
+                "Each controller network requires a subject and a private network CIDR.")
+            .ValidateOnStart();
+        builder.Services.AddSingleton<HomeRegistry>();
+        builder.Services.AddSingleton<ControllerEndpointPolicy>();
         builder.Services.AddGraphQL(graphQL => graphQL
-            .AddAutoSchema<Query>()
+            .AddAutoSchema<Query>(schema => schema.WithMutation<Mutation>())
             .AddSystemTextJson()
             .AddScopedSubscriptionExecutionStrategy()
             .AddWebSocketAuthentication<WebSocketAuthentication>());
