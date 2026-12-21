@@ -6,6 +6,8 @@ Send an access token as `Authorization: Bearer <token>` and POST `{ "query": "{ 
 
 WebSocket clients use the `graphql-transport-ws` subprotocol on `/graphql`. Send `{"type":"connection_init","payload":{"Authorization":"Bearer <token>"}}` and wait for `connection_ack` before starting a GraphQL operation.
 
+Use `subscription { loadUpdates(homeId: "<home ID>") { homeId loadId level resubscribeRequired } }` for live updates to the home's configured loads. Complete the operation when leaving the home. If delivery falls behind, the final event has `resubscribeRequired: true` and the operation completes. Start a new subscription and query current levels to refresh the display.
+
 ## Registering homes
 
 Each home belongs to the subject (`sub` claim) of the access token used to create it. Configure which controller networks a subject can register. An exact address can be assigned with an IPv4 `/32` or IPv6 `/128`. For example, in `appsettings.json`:

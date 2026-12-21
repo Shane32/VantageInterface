@@ -50,7 +50,7 @@ public sealed class ControllerSessions(VConnectionManager connections, ILogger<C
                 if (!session.Connection.Connected)
                     throw new IOException("The controller disconnected while opening its session.");
 
-                return new Lease(session.Control, () => ReleaseAsync(entry));
+                return new Lease(session.Control, session.Connection, () => ReleaseAsync(entry));
             } catch {
                 // Cancellation only releases this caller's demand. Cleanup is tracked by the service.
                 _ = ReleaseAsync(entry);
@@ -147,13 +147,16 @@ public sealed class ControllerSessions(VConnectionManager connections, ILogger<C
     {
         private Func<ValueTask>? _release;
 
-        internal Lease(VControl control, Func<ValueTask> release)
+        internal Lease(VControl control, IVConnection connection, Func<ValueTask> release)
         {
             Control = control;
+            Connection = connection;
             _release = release;
         }
 
         public VControl Control { get; }
+        private IVConnection Connection { get; }
+        internal bool Connected => Connection.Connected;
 
         public ValueTask DisposeAsync() => Interlocked.Exchange(ref _release, null)?.Invoke() ?? default;
     }
