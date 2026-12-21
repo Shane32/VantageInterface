@@ -49,9 +49,12 @@ public sealed partial class ControllerGraphQLTests
     }
 
     private static async Task<string> AddTestHomeAsync(HttpClient client)
+        => await AddTestHomeAsync(client, "192.168.42.15", 42);
+
+    private static async Task<string> AddTestHomeAsync(HttpClient client, string endpoint, int loadId)
     {
-        var response = await SendAsync(client, "alice", """
-            mutation { addHome(label: "Home", controllerAddress: "192.168.42.15", loadIds: [42]) { id } }
+        var response = await SendAsync(client, "alice", $$"""
+            mutation { addHome(label: "Home", controllerAddress: "{{endpoint}}", loadIds: [{{loadId}}]) { id } }
             """);
         Assert.False(response.TryGetProperty("errors", out _), response.ToString());
         return response.GetProperty("data").GetProperty("addHome").GetProperty("id").GetString()!;
@@ -72,7 +75,7 @@ public sealed partial class ControllerGraphQLTests
         Assert.Equal(code, errors[0].GetProperty("extensions").GetProperty("code").GetString());
     }
 
-    private sealed class ControllerTestHost : WebApplicationFactory<VantageApi.Program>
+    private sealed class ControllerTestHost(GraphQL.IGraphQLTextSerializer? serializer = null) : WebApplicationFactory<VantageApi.Program>
     {
         private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("vantage-load-");
         private string RegistryFile => Path.Combine(_directory.FullName, "homes.json");
@@ -91,6 +94,8 @@ public sealed partial class ControllerGraphQLTests
                 services.AddSingleton<VConnectionManager>(_ => Manager);
                 services.AddAuthentication("Test")
                     .AddScheme<AuthenticationSchemeOptions, TestAuthenticationHandler>("Test", _ => { });
+                if (serializer != null)
+                    services.Replace(ServiceDescriptor.Singleton(serializer));
             });
         }
 
@@ -120,15 +125,38 @@ public sealed partial class ControllerGraphQLTests
 
     private sealed class TestConnectionManager : VConnectionManager
     {
+        private readonly ConcurrentDictionary<string, RecordingController> _controllers = new();
+        private readonly Clock _clock;
         private int _connectCount;
         public int ConnectCount => Volatile.Read(ref _connectCount);
-        public RecordingController Controller { get; } = new();
+        public RecordingController Controller => GetController("192.168.42.15");
+
+        public TestConnectionManager() : this(new Clock())
+        {
+        }
+
+        private TestConnectionManager(Clock clock) : base(clock.UtcNow) => _clock = clock;
+
+        public RecordingController GetController(string endpoint) => _controllers.GetOrAdd(endpoint, _ => new RecordingController());
+
+        public Task ExpireIdleAsync()
+        {
+            _clock.Advance();
+            return SweepIdleConnectionsAsync();
+        }
 
         protected override Task<IVConnection> CreateNewConnectionAsync(string host, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             Interlocked.Increment(ref _connectCount);
-            return Task.FromResult<IVConnection>(Controller);
+            return Task.FromResult<IVConnection>(GetController(host));
+        }
+
+        private sealed class Clock
+        {
+            private long _ticks = DateTime.UtcNow.Ticks;
+            public DateTime UtcNow() => new(Interlocked.Read(ref _ticks), DateTimeKind.Utc);
+            public void Advance() => Interlocked.Add(ref _ticks, TimeSpan.FromMinutes(2).Ticks);
         }
     }
 
@@ -145,13 +173,17 @@ public sealed partial class ControllerGraphQLTests
         {
             cancellationToken.ThrowIfCancellationRequested();
             Writes.Enqueue(text);
-            if (text == "GETLOAD 42") {
-                lock (_listeners) {
-                    foreach (var listener in _listeners)
-                        listener.TryWrite("R:GETLOAD 42 37.5");
-                }
-            }
+            if (text == "GETLOAD 42")
+                Publish("R:GETLOAD 42 37.5");
             return Task.CompletedTask;
+        }
+
+        public void Publish(string notification)
+        {
+            lock (_listeners) {
+                foreach (var listener in _listeners)
+                    listener.TryWrite(notification);
+            }
         }
 
         public ValueTask DisposeAsync()

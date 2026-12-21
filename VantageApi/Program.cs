@@ -1,5 +1,7 @@
 using GraphQL;
+using GraphQL.Server.Transports.AspNetCore;
 using GraphQL.Server.Transports.AspNetCore.WebSockets.GraphQLWs;
+using GraphQLParser.AST;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using VantageInterface;
 
@@ -19,8 +21,6 @@ public sealed class Program
                 options.Events.OnMessageReceived = WebSocketAuthentication.ReceiveTokenAsync;
             });
         builder.Services.AddAuthorization();
-        builder.Services.AddSingleton<VConnectionManager>();
-        builder.Services.AddSingleton<ControllerSessions>();
         builder.Services.AddOptions<HomeRegistryOptions>()
             .BindConfiguration("Homes")
             .Validate(options => !string.IsNullOrWhiteSpace(options.FilePath), "A home registry file path is required.")
@@ -29,20 +29,24 @@ public sealed class Program
             .ValidateOnStart();
         builder.Services.AddSingleton<HomeRegistry>();
         builder.Services.AddSingleton<ControllerEndpointPolicy>();
+        builder.Services.AddSingleton<VConnectionManager>();
+        builder.Services.AddSingleton<ControllerSessions>();
         builder.Services.AddGraphQL(graphQL => graphQL
-            .AddAutoSchema<Query>(schema => schema.WithMutation<Mutation>())
+            .AddAutoSchema<Query>(schema => schema.WithMutation<Mutation>().WithSubscription<Subscription>())
             .AddSystemTextJson()
-            .AddScopedSubscriptionExecutionStrategy()
+            .AddExecutionStrategy<LoadUpdateExecutionStrategy>(OperationType.Subscription)
             .AddWebSocketAuthentication<WebSocketAuthentication>());
 
         var app = builder.Build();
         app.UseAuthentication();
         app.UseAuthorization();
         app.UseWebSockets();
-        app.UseGraphQL("/graphql", options => {
-            options.AuthorizationRequired = true;
-            options.WebSockets.SupportedWebSocketSubProtocols = [SubscriptionServer.SubProtocol];
-            options.WebSockets.DisconnectAfterErrorEvent = true;
+        app.UseGraphQL<LoadUpdateHttpMiddleware>("/graphql", new GraphQLHttpMiddlewareOptions {
+            AuthorizationRequired = true,
+            WebSockets = {
+                SupportedWebSocketSubProtocols = [SubscriptionServer.SubProtocol],
+                DisconnectAfterErrorEvent = true,
+            },
         });
 
         await app.RunAsync();
