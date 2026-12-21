@@ -10,6 +10,7 @@ public partial class VConnectionManager : IDisposable, IAsyncDisposable
     private static readonly TimeSpan _idleTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan _sweepInterval = TimeSpan.FromMinutes(1);
     private readonly Dictionary<string, VConnectionInfo> _connections = new();
+    private readonly Dictionary<VConnectionInfo, Task> _retiringConnections = new();
     private readonly CancellationTokenSource _cancellationTokenSource = new();
     private readonly Func<DateTime> _utcNow;
     private readonly Task _periodicCheckTask;
@@ -77,27 +78,36 @@ public partial class VConnectionManager : IDisposable, IAsyncDisposable
     /// </summary>
     public ValueTask<IVConnection> AcquireAsync(string host, CancellationToken cancellationToken)
     {
-        TaskCompletionSource<IVConnection> pendingConnection;
-        ValueTask<IVConnection> lease;
-        lock (_connections) {
-            if (_shutdownTask != null) {
-                throw new ObjectDisposedException(nameof(VConnectionManager));
-            }
-            // look for an existing connection
-            if (_connections.TryGetValue(host, out var info)) {
-                var ret = info.AcquireIfNotDisposedAsync();
-                if (ret.HasValue)
-                    return ret.Value;
-            }
-            // Publish the pending connection before calling the connection factory.
-            pendingConnection = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            info = new VConnectionInfo(pendingConnection.Task, _utcNow);
-            _connections[host] = info;
-            lease = info.AcquireAsync();
-        }
+        while (true) {
+            TaskCompletionSource<IVConnection>? pendingConnection = null;
+            ValueTask<IVConnection> lease = default;
+            VConnectionInfo info;
+            lock (_connections) {
+                if (_shutdownTask != null)
+                    throw new ObjectDisposedException(nameof(VConnectionManager));
 
-        _ = CompleteConnectionAsync(host, pendingConnection, cancellationToken);
-        return lease;
+                if (!_connections.TryGetValue(host, out info!)) {
+                    // Publish the pending connection before calling the connection factory.
+                    pendingConnection = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    info = new VConnectionInfo(host, pendingConnection.Task, _utcNow);
+                    lease = info.AcquireAsync();
+                    _connections.Add(host, info);
+                }
+            }
+
+            if (pendingConnection != null) {
+                _ = CompleteConnectionAsync(host, pendingConnection, cancellationToken);
+                return lease;
+            }
+
+            if (!info.IsDisconnected) {
+                var existingLease = info.AcquireIfNotDisposedAsync();
+                if (existingLease.HasValue)
+                    return existingLease.Value;
+            }
+
+            _ = RetireConnectionAsync(info);
+        }
     }
 
     private async Task CompleteConnectionAsync(string host, TaskCompletionSource<IVConnection> pendingConnection, CancellationToken cancellationToken)
@@ -117,6 +127,56 @@ public partial class VConnectionManager : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
+    /// Closes the physical connection used by the lease and lets the next acquisition open a replacement.
+    /// A lease from a different manager or an already closed connection has no effect.
+    /// </summary>
+    public ValueTask InvalidateAsync(IVConnection lease)
+    {
+        if (lease == null)
+            throw new ArgumentNullException(nameof(lease));
+
+        return lease is VConnectionMapper mapper
+            ? new ValueTask(RetireConnectionAsync(mapper.Entry))
+            : default;
+    }
+
+    private Task RetireConnectionAsync(VConnectionInfo entry)
+    {
+        TaskCompletionSource<bool> completion;
+        lock (_connections) {
+            if (_retiringConnections.TryGetValue(entry, out var retirement))
+                return retirement;
+
+            if (!_connections.TryGetValue(entry.Host, out var current) || current != entry)
+                return Task.CompletedTask;
+
+            completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            entry.Retire();
+            _connections.Remove(entry.Host);
+            _retiringConnections.Add(entry, completion.Task);
+        }
+
+        _ = CloseRetiredConnectionAsync(entry, completion);
+        return completion.Task;
+    }
+
+    private async Task CloseRetiredConnectionAsync(VConnectionInfo entry, TaskCompletionSource<bool> completion)
+    {
+        try {
+            await entry.CloseAsync().ConfigureAwait(false);
+            completion.SetResult(true);
+        } catch (Exception ex) {
+            // Acquisition also initiates retirement without awaiting it. Report failures there too.
+            completion.SetException(ex);
+            _ = completion.Task.Exception;
+            Trace.TraceError("Failed to close a retired Vantage connection. {0}", ex);
+        } finally {
+            lock (_connections)
+                _retiringConnections.Remove(entry);
+        }
+    }
+
+    /// <summary>
     /// Creates a new connection to the specified host.
     /// </summary>
     protected virtual async Task<IVConnection> CreateNewConnectionAsync(string host, CancellationToken cancellationToken)
@@ -131,11 +191,14 @@ public partial class VConnectionManager : IDisposable, IAsyncDisposable
         private readonly IVConnection _vConnection;
         private Action? _disposeAction;
 
-        public VConnectionMapper(IVConnection vConnection, Action disposeAction)
+        public VConnectionMapper(IVConnection vConnection, VConnectionInfo entry, Action disposeAction)
         {
             _vConnection = vConnection;
+            Entry = entry;
             _disposeAction = disposeAction;
         }
+
+        public VConnectionInfo Entry { get; }
 
         public bool Connected => _vConnection.Connected;
 
@@ -162,6 +225,7 @@ public partial class VConnectionManager : IDisposable, IAsyncDisposable
     {
         TaskCompletionSource<bool> completion;
         VConnectionInfo[] entries;
+        Task[] retirements;
         lock (_connections) {
             if (_shutdownTask != null)
                 return _shutdownTask;
@@ -172,20 +236,22 @@ public partial class VConnectionManager : IDisposable, IAsyncDisposable
             foreach (var entry in entries)
                 entry.Retire();
             _connections.Clear();
+            retirements = _retiringConnections.Values.ToArray();
         }
 
-        _ = ShutdownAsync(entries, completion);
+        _ = ShutdownAsync(entries, retirements, completion);
         return completion.Task;
     }
 
-    private async Task ShutdownAsync(VConnectionInfo[] entries, TaskCompletionSource<bool> completion)
+    private async Task ShutdownAsync(VConnectionInfo[] entries, Task[] retirements, TaskCompletionSource<bool> completion)
     {
         try {
             try {
                 _cancellationTokenSource.Cancel();
             } finally {
                 try {
-                    await Task.WhenAll(entries.Select(entry => entry.CloseAsync()).Append(_periodicCheckTask)).ConfigureAwait(false);
+                    var closures = entries.Select(entry => entry.CloseAsync()).Concat(retirements).Append(_periodicCheckTask);
+                    await Task.WhenAll(closures).ConfigureAwait(false);
                 } finally {
                     _cancellationTokenSource.Dispose();
                 }

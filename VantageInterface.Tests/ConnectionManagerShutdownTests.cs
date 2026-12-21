@@ -117,6 +117,107 @@ public class ConnectionManagerShutdownTests
         Assert.Equal(1, secondConnection.DisposeCount);
     }
 
+    [Fact]
+    public async Task ConcurrentAcquisitionsReplaceDeadSocketOnceAndReuseReplacement()
+    {
+        var firstConnection = new TestConnection();
+        var replacement = new TestConnection();
+        var connectReplacement = new TaskCompletionSource<IVConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connectCount = 0;
+        await using var manager = new TestConnectionManager(cancellationToken => Interlocked.Increment(ref connectCount) == 1
+            ? Task.FromResult<IVConnection>(firstConnection)
+            : connectReplacement.Task.WaitAsync(cancellationToken));
+        using var staleLease = await manager.AcquireAsync("controller", default);
+        firstConnection.Disconnect();
+
+        var firstAcquisition = manager.AcquireAsync("controller", default).AsTask();
+        var secondAcquisition = manager.AcquireAsync("controller", default).AsTask();
+        connectReplacement.SetResult(replacement);
+        using var firstNewLease = await firstAcquisition.WaitAsync(_testTimeout);
+        using var secondNewLease = await secondAcquisition.WaitAsync(_testTimeout);
+        using var laterLease = await manager.AcquireAsync("controller", default);
+
+        Assert.Equal(2, connectCount);
+        Assert.Equal(1, firstConnection.DisposeCount);
+        Assert.True(firstNewLease.Connected);
+        Assert.True(secondNewLease.Connected);
+        Assert.True(laterLease.Connected);
+        Assert.False(staleLease.Connected);
+    }
+
+    [Fact]
+    public async Task InvalidatingStaleLeaseLeavesReplacementAndUnrelatedHostOpen()
+    {
+        var firstConnection = new TestConnection();
+        var otherConnection = new TestConnection();
+        var replacement = new TestConnection();
+        var connections = new Queue<IVConnection>(new[] { firstConnection, otherConnection, replacement });
+        await using var manager = new TestConnectionManager(_ => Task.FromResult(connections.Dequeue()));
+        using var staleLease = await manager.AcquireAsync("controller", default);
+        using var otherLease = await manager.AcquireAsync("other", default);
+
+        await manager.InvalidateAsync(staleLease);
+        using var replacementLease = await manager.AcquireAsync("controller", default);
+        await manager.InvalidateAsync(staleLease);
+        using var reusedReplacement = await manager.AcquireAsync("controller", default);
+        using var reusedOther = await manager.AcquireAsync("other", default);
+
+        Assert.False(staleLease.Connected);
+        Assert.Equal(1, firstConnection.DisposeCount);
+        Assert.True(replacementLease.Connected);
+        Assert.True(reusedReplacement.Connected);
+        Assert.True(otherLease.Connected);
+        Assert.True(reusedOther.Connected);
+        Assert.Empty(connections);
+    }
+
+    [Fact]
+    public async Task ManagerIgnoresLeaseFromAnotherManager()
+    {
+        var connection = new TestConnection();
+        var otherConnection = new TestConnection();
+        await using var manager = new TestConnectionManager(_ => Task.FromResult<IVConnection>(connection));
+        await using var otherManager = new TestConnectionManager(_ => Task.FromResult<IVConnection>(otherConnection));
+        using var lease = await manager.AcquireAsync("controller", default);
+        using var otherLease = await otherManager.AcquireAsync("controller", default);
+
+        await manager.InvalidateAsync(otherLease);
+
+        Assert.True(lease.Connected);
+        Assert.True(otherLease.Connected);
+        Assert.Equal(0, connection.DisposeCount);
+        Assert.Equal(0, otherConnection.DisposeCount);
+    }
+
+    [Fact]
+    public async Task ShutdownAwaitsAnInvalidatedConnectionClosingOutsideManagerLock()
+    {
+        var finishDisposal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstConnection = new TestConnection(finishDisposal.Task);
+        var replacement = new TestConnection();
+        var connections = new Queue<IVConnection>(new[] { firstConnection, replacement });
+        await using var manager = new TestConnectionManager(_ => Task.FromResult(connections.Dequeue()));
+        using var oldLease = await manager.AcquireAsync("controller", default);
+        var retirement = manager.InvalidateAsync(oldLease).AsTask();
+        Task shutdown;
+
+        try {
+            await firstConnection.Closing.Task.WaitAsync(_testTimeout);
+            var duplicateRetirement = manager.InvalidateAsync(oldLease).AsTask();
+            Assert.Same(retirement, duplicateRetirement);
+            using var replacementLease = await manager.AcquireAsync("controller", default).AsTask().WaitAsync(_testTimeout);
+            Assert.True(replacementLease.Connected);
+            shutdown = manager.DisposeAsync().AsTask();
+            Assert.False(shutdown.IsCompleted);
+        } finally {
+            finishDisposal.SetResult();
+        }
+
+        await Task.WhenAll(retirement, shutdown).WaitAsync(_testTimeout);
+        Assert.Equal(1, firstConnection.DisposeCount);
+        Assert.Equal(1, replacement.DisposeCount);
+    }
+
     private sealed class TestConnectionManager : VConnectionManager
     {
         private readonly Func<CancellationToken, Task<IVConnection>> _connect;
@@ -135,6 +236,7 @@ public class ConnectionManagerShutdownTests
     {
         private readonly Task _finishDisposal;
         private int _disposeCount;
+        private int _disconnected;
 
         public TestConnection(Task? finishDisposal = null)
         {
@@ -143,14 +245,17 @@ public class ConnectionManagerShutdownTests
 
         public TaskCompletionSource Closing { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int DisposeCount => Volatile.Read(ref _disposeCount);
-        public bool Connected => DisposeCount == 0;
+        public bool Connected => Volatile.Read(ref _disconnected) == 0;
         public IObservable<string> Notifications => throw new NotSupportedException();
         public IAsyncEnumerable<string> AsyncNotifications => throw new NotSupportedException();
         public Task WriteLineAsync(string text, CancellationToken cancellationToken) => throw new NotSupportedException();
 
+        public void Disconnect() => Interlocked.Exchange(ref _disconnected, 1);
+
         public void Dispose()
         {
             Interlocked.Increment(ref _disposeCount);
+            Disconnect();
             Closing.TrySetResult();
         }
 
