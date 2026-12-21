@@ -3,13 +3,13 @@ using VantageInterface;
 using VantageServer;
 
 var builder = WebApplication.CreateBuilder(args);
-builder.Services.Configure<IEnumerable<HouseConfiguration>>(builder.Configuration.GetSection("Houses"));
+builder.Services.Configure<List<HouseConfiguration>>(builder.Configuration.GetSection("Houses"));
 builder.Services.AddGraphQL(b => b
     .AddSystemTextJson()
-    .AddAutoSchema<Query>(s => s.WithMutation<Mutation>().WithSubscription<Subscription>())
-    .AddExecutionStrategy<SerialExecutionStrategy>(GraphQLParser.AST.OperationType.Query)
-    .AddScopedSubscriptionExecutionStrategy());
+    .AddAutoSchema<Query>()
+    .AddExecutionStrategy<SerialExecutionStrategy>(GraphQLParser.AST.OperationType.Query));
 builder.Services.AddSingleton<VConnectionManager>();
+builder.Services.AddSingleton<HouseManager>();
 
 var app = builder.Build();
 
