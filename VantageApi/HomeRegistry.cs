@@ -20,6 +20,13 @@ public sealed class HomeRegistry(
             .ToArray();
     }
 
+    internal async Task<Home?> FindAsync(string subject, Guid homeId, CancellationToken cancellationToken)
+    {
+        var homes = await ReadAsync(cancellationToken);
+        return homes.FirstOrDefault(entry => entry.Home.Id == homeId
+            && string.Equals(entry.Subject, subject, StringComparison.Ordinal))?.Home;
+    }
+
     internal async Task<Home> AddAsync(string subject, string label, string controllerAddress, int[] loadIds, CancellationToken cancellationToken)
     {
         var home = new Home(Guid.NewGuid(), label, controllerAddress, loadIds);

@@ -47,3 +47,14 @@ query {
   }
 }
 ```
+
+Read a configured load's current level from its controller with the `load` query. The `level` value is a percentage.
+
+```graphql
+query ReadLoad($homeId: ID!, $loadId: ID!) {
+  load(homeId: $homeId, loadId: $loadId) {
+    id
+    level
+  }
+}
+```
