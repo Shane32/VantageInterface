@@ -60,15 +60,23 @@ static async Task<float> ReadLoadAsync(
 
 Keep the lease and `VControl` alive for the duration of a status subscription. The manager checks for idle connections once per minute and closes sockets that have been idle for over 30 seconds with all leases released. Dispose the manager asynchronously at shutdown. [VConnectionManager.cs](VantageInterface/VConnectionManager.cs)
 
-## Explore the API
+## Read, control, and monitor
 
-| Area | Examples | Source |
-| --- | --- | --- |
-| `control.Get` | Read controller version, keypad LED state, and task state | [VControlGet.cs](VantageInterface/VControlGet.cs) |
-| `control.Set` | Set LEDs, variables, blind positions, and thermostat settings | [VControlSet.cs](VantageInterface/VControlSet.cs) |
-| `control.Execute` | Run Vantage tasks and simulate keypad button presses | [VControlExecute.cs](VantageInterface/VControlExecute.cs) |
-| Typed events | Follow button, LED, task, and temperature updates | [VControl.cs](VantageInterface/VControl.cs) |
-| Raw connection | Read protocol lines with `AsyncNotifications` and send commands with `WriteLineAsync` | [IVConnection.cs](VantageInterface/IVConnection.cs) |
+| Vantage object | Read or request | Set or execute | Live feedback |
+| --- | --- | --- | --- |
+| Lighting loads | Current level | Set or ramp the level | `OnLoadUpdate` |
+| Keypad LEDs | LED state | Set steady and blinking RGB colors and blink rate | `OnLedUpdate` |
+| Keypad buttons | — | Simulate a press, release, or both | `OnButtonUpdate` |
+| Tasks | Task state | Execute a task command | `OnTaskUpdate` |
+| Thermostats | Request heat and cool setpoints, indoor and outdoor temperatures, and fan, operating, and day/night modes | Set heat and cool setpoints and fan, operating, and day/night modes | — |
+| Temperature sensors | Request the current temperature | — | — |
+| Variables | — | Set an integer or string value | — |
+| Blinds | — | Set the position | — |
+| Controller | Controller version | — | — |
+
+Load, LED, and task events also fire on read replies. For thermostats, `OnTemperatureSensorUpdate` reports replies to temperature and setpoint requests. Browse the typed API by entry point. [`Get`](VantageInterface/VControlGet.cs) · [`Set`](VantageInterface/VControlSet.cs) · [`Execute`](VantageInterface/VControlExecute.cs) · [Events](VantageInterface/VControl.cs)
+
+For raw protocol access, read incoming lines with `AsyncNotifications` and send commands with `WriteLineAsync`. [IVConnection.cs](VantageInterface/IVConnection.cs)
 
 ## Samples
 
