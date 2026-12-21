@@ -1,6 +1,7 @@
 using GraphQL;
 using GraphQL.Server.Transports.AspNetCore.WebSockets.GraphQLWs;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using VantageInterface;
 
 namespace VantageApi;
 
@@ -18,6 +19,8 @@ public sealed class Program
                 options.Events.OnMessageReceived = WebSocketAuthentication.ReceiveTokenAsync;
             });
         builder.Services.AddAuthorization();
+        builder.Services.AddSingleton<VConnectionManager>();
+        builder.Services.AddSingleton<ControllerSessions>();
         builder.Services.AddOptions<HomeRegistryOptions>()
             .BindConfiguration("Homes")
             .Validate(options => !string.IsNullOrWhiteSpace(options.FilePath), "A home registry file path is required.")
