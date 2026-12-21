@@ -175,15 +175,22 @@ public sealed partial class ControllerGraphQLTests
         public bool Connected => Volatile.Read(ref _connected);
         public IAsyncEnumerable<string> AsyncNotifications => ListenAsync();
         public ConcurrentQueue<string> Writes { get; } = new();
+        public bool HoldLoadReply { get; set; }
+        public TaskCompletionSource LoadRequested { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public Task WriteLineAsync(string text, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             Writes.Enqueue(text);
-            if (text.StartsWith("GETLOAD ", StringComparison.Ordinal))
-                Publish(FormattableString.Invariant($"R:{text} {level}"));
+            if (text.StartsWith("GETLOAD ", StringComparison.Ordinal)) {
+                LoadRequested.TrySetResult();
+                if (!HoldLoadReply)
+                    Publish(FormattableString.Invariant($"R:{text} {level}"));
+            }
             return Task.CompletedTask;
         }
+
+        public void ReplyToLoad() => Publish(FormattableString.Invariant($"R:GETLOAD 42 {level}"));
 
         public void Publish(string notification)
         {

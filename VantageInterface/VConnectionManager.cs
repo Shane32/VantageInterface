@@ -135,6 +135,27 @@ public partial class VConnectionManager : IAsyncDisposable
             : default;
     }
 
+    /// <summary>
+    /// Closes the current connection for the endpoint when it has no active or pending leases.
+    /// </summary>
+    public ValueTask CloseIdleAsync(string endpoint)
+    {
+        if (endpoint == null)
+            throw new ArgumentNullException(nameof(endpoint));
+
+        VConnectionInfo entry;
+        TaskCompletionSource<bool> completion;
+        lock (_connections) {
+            if (!_connections.TryGetValue(endpoint, out entry!) || !entry.TryRetireIfUnused())
+                return default;
+
+            completion = ReserveRetirement(entry);
+        }
+
+        _ = CloseRetiredConnectionAsync(entry, completion);
+        return new ValueTask(completion.Task);
+    }
+
     private Task RetireConnectionAsync(VConnectionInfo entry)
     {
         TaskCompletionSource<bool> completion;
@@ -145,14 +166,21 @@ public partial class VConnectionManager : IAsyncDisposable
             if (!_connections.TryGetValue(entry.Host, out var current) || current != entry)
                 return Task.CompletedTask;
 
-            completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
             entry.Retire();
-            _connections.Remove(entry.Host);
-            _retiringConnections.Add(entry, completion.Task);
+            completion = ReserveRetirement(entry);
         }
 
         _ = CloseRetiredConnectionAsync(entry, completion);
         return completion.Task;
+    }
+
+    // The caller owns the connection table lock and has retired this entry.
+    private TaskCompletionSource<bool> ReserveRetirement(VConnectionInfo entry)
+    {
+        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _connections.Remove(entry.Host);
+        _retiringConnections.Add(entry, completion.Task);
+        return completion;
     }
 
     private async Task CloseRetiredConnectionAsync(VConnectionInfo entry, TaskCompletionSource<bool> completion)

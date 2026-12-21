@@ -111,6 +111,17 @@ public partial class VConnectionManager
             }
         }
 
+        public bool TryRetireIfUnused()
+        {
+            lock (_gate) {
+                if (_retired || _connectionCount != 0)
+                    return false;
+
+                _retired = true;
+                return true;
+            }
+        }
+
         public void Retire()
         {
             lock (_gate)

@@ -14,10 +14,12 @@ public sealed class Query
     public static async Task<LoadStatus> LoadAsync(
         [Id] Guid homeId, [Id] int loadId,
         [FromServices] HomeRegistry registry, [FromServices] ControllerEndpointPolicy endpoints,
-        [FromServices] ControllerSessions sessions, IResolveFieldContext context, CancellationToken cancellationToken)
+        [FromServices] ControllerSessions sessions, [FromServices] HomeActivity activity,
+        IResolveFieldContext context, CancellationToken cancellationToken)
     {
-        var endpoint = await HomeLoadAccess.RequireControllerAsync(HomeSubject.Require(context), homeId, loadId,
-            registry, endpoints, cancellationToken);
+        var subject = HomeSubject.Require(context);
+        await using var operation = activity.Enter(homeId);
+        var endpoint = await HomeLoadAccess.RequireControllerAsync(subject, homeId, loadId, registry, endpoints, cancellationToken);
         try {
             await using var lease = await sessions.AcquireAsync(endpoint, cancellationToken);
             var level = await lease.Control.Get.LoadAsync(loadId, cancellationToken);

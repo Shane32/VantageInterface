@@ -70,3 +70,13 @@ mutation DimLoad($homeId: ID!, $loadId: ID!) {
   }
 }
 ```
+
+Remove a home you own with `removeHome`. It ends that home's active subscriptions, waits for work already using its controller session, and returns the deleted ID. Other homes can continue to use the same controller. A missing ID and a home belonging to another subject both return `HOME_NOT_FOUND`.
+
+```graphql
+mutation RemoveHome($homeId: ID!) {
+  removeHome(homeId: $homeId) {
+    id
+  }
+}
+```
