@@ -5,7 +5,7 @@ namespace VantageInterface;
 /// <summary>
 /// Multiplexes connections to the same Vantage host.
 /// </summary>
-public partial class VConnectionManager : IDisposable, IAsyncDisposable
+public partial class VConnectionManager : IAsyncDisposable
 {
     private static readonly TimeSpan _idleTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan _sweepInterval = TimeSpan.FromMinutes(1);
@@ -79,7 +79,7 @@ public partial class VConnectionManager : IDisposable, IAsyncDisposable
 
     /// <summary>
     /// Acquires a connection to the specified host.
-    /// Dispose the returned connection when finished to release.
+    /// Release the returned connection with <see cref="IAsyncDisposable.DisposeAsync"/> when finished.
     /// </summary>
     /// <remarks>
     /// Cancellation stops only this caller's wait. The shared connection attempt has a ten-second deadline.
@@ -180,7 +180,7 @@ public partial class VConnectionManager : IDisposable, IAsyncDisposable
 
     /// <summary>
     /// Maps a virtual connection to a real connection.
-    /// Disposing of the virtual connection releases the acquired connection without disposing it.
+    /// Disposing of the virtual connection releases its lease.
     /// </summary>
     private class VConnectionMapper : IVConnection
     {
@@ -198,33 +198,29 @@ public partial class VConnectionManager : IDisposable, IAsyncDisposable
 
         public bool Connected => _vConnection.Connected;
 
-        public IObservable<string> Notifications => _vConnection.Notifications;
-
         public IAsyncEnumerable<string> AsyncNotifications => _vConnection.AsyncNotifications;
 
         public Task WriteLineAsync(string text, CancellationToken cancellationToken) => _vConnection.WriteLineAsync(text, cancellationToken);
 
-        public void Dispose() => Interlocked.Exchange(ref _disposeAction, null)?.Invoke();
+        public ValueTask DisposeAsync()
+        {
+            Interlocked.Exchange(ref _disposeAction, null)?.Invoke();
+            return default;
+        }
     }
 
     /// <summary>
-    /// Releases the unmanaged resources used by the class and optionally releases the managed resources.
+    /// Cancels pending connections and waits for them and the idle sweep to finish shutting down.
     /// </summary>
-    /// <param name="disposing">true to release both managed and unmanaged resources; false to release only unmanaged resources.</param>
-    protected virtual void Dispose(bool disposing)
+    public ValueTask DisposeAsync()
     {
-        if (disposing)
-            _ = BeginShutdown();
-    }
-
-    private Task BeginShutdown()
-    {
+        GC.SuppressFinalize(this);
         TaskCompletionSource<bool> completion;
         VConnectionInfo[] entries;
         Task[] retirements;
         lock (_connections) {
             if (_shutdownTask != null)
-                return _shutdownTask;
+                return new ValueTask(_shutdownTask);
 
             completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
             _shutdownTask = completion.Task;
@@ -236,7 +232,7 @@ public partial class VConnectionManager : IDisposable, IAsyncDisposable
         }
 
         _ = ShutdownAsync(entries, retirements, completion);
-        return completion.Task;
+        return new ValueTask(completion.Task);
     }
 
     private async Task ShutdownAsync(VConnectionInfo[] entries, Task[] retirements, TaskCompletionSource<bool> completion)
@@ -256,23 +252,5 @@ public partial class VConnectionManager : IDisposable, IAsyncDisposable
         } catch (Exception ex) {
             completion.SetException(ex);
         }
-    }
-
-    /// <inheritdoc cref="IDisposable.Dispose"/>
-    public void Dispose()
-    {
-        // Do not change this code. Put cleanup code in 'Dispose(bool disposing)' method
-        Dispose(disposing: true);
-        GC.SuppressFinalize(this);
-    }
-
-    /// <summary>
-    /// Cancels pending connections and waits for them and the idle sweep to finish shutting down.
-    /// </summary>
-    public ValueTask DisposeAsync()
-    {
-        Dispose(disposing: true);
-        GC.SuppressFinalize(this);
-        return new ValueTask(BeginShutdown());
     }
 }

@@ -81,8 +81,14 @@ internal static partial class AsyncEnumerable
                 case AsyncIteratorState.Iterating:
                     while (true) {
                         var completed = Volatile.Read(ref _completed);
+                        var values = Volatile.Read(ref _values);
 
-                        if (_values!.TryDequeue(out _current!)) {
+                        if (values == null) {
+                            _cancellationToken.ThrowIfCancellationRequested();
+                            return false;
+                        }
+
+                        if (values.TryDequeue(out _current!)) {
                             return true;
                         } else if (completed) {
                             var error = _error;

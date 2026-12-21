@@ -16,4 +16,4 @@ var app = builder.Build();
 app.UseGraphQL();
 app.UseGraphQLPlayground("/", new GraphQL.Server.Ui.Playground.PlaygroundOptions { SchemaPollingEnabled = false });
 
-app.Run();
+await app.RunAsync();
