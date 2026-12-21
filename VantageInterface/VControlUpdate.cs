@@ -45,7 +45,7 @@ public class VControlUpdate
     /// <param name="vid">The Vantage ID of the sensor.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the request is sent.</returns>
-    /// <remarks>Read the incoming protocol lines with <see cref="IVConnection.AsyncNotifications"/> to process the reply.</remarks>
+    /// <remarks>Handle <see cref="VControl.OnTemperatureSensorUpdate"/> to receive the reading.</remarks>
     public Task TemperatureAsync(int vid, CancellationToken cancellationToken = default)
     {
         return _control.WriteLineAsync($"GETTEMP {vid}", cancellationToken);

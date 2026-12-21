@@ -38,11 +38,28 @@ public class VControl : IAsyncDisposable
     /// <summary>Occurs when the controller reports a button press or release.</summary>
     public event EventHandler<VButtonEventArgs>? OnButtonUpdate;
 
-    /// <summary>Occurs when the controller replies to a thermostat temperature or setpoint request.</summary>
+    /// <summary>Occurs when the controller reports a temperature or a thermostat setpoint.</summary>
+    /// <remarks>Includes live status and command replies. Subscribe to a thermostat VID to receive live updates for that thermostat.</remarks>
     public event EventHandler<VTemperatureSensorEventArgs>? OnTemperatureSensorUpdate;
 
     /// <summary>Occurs when the control stops receiving events from the controller.</summary>
     public event EventHandler<EventArgs>? OnDisconnected;
+
+    /// <summary>Enables live temperature and setpoint reports for a thermostat on this connection.</summary>
+    /// <param name="vid">The Vantage ID of the thermostat.</param>
+    /// <param name="cancellationToken">A token to cancel sending the command.</param>
+    /// <returns>A task that completes when the command is sent.</returns>
+    /// <remarks>The controller tracks this subscription on the TCP connection and shares it among controls using that connection.</remarks>
+    public Task SubscribeToThermostatTemperatureAsync(int vid, CancellationToken cancellationToken = default)
+        => WriteLineAsync($"ADDSTATUS {vid}", cancellationToken);
+
+    /// <summary>Disables object status reports for a thermostat on this connection.</summary>
+    /// <param name="vid">The Vantage ID of the thermostat.</param>
+    /// <param name="cancellationToken">A token to cancel sending the command.</param>
+    /// <returns>A task that completes when the command is sent.</returns>
+    /// <remarks>This removes the controller subscription for all controls sharing the TCP connection.</remarks>
+    public Task UnsubscribeFromThermostatTemperatureAsync(int vid, CancellationToken cancellationToken = default)
+        => WriteLineAsync($"DELSTATUS {vid}", cancellationToken);
 
     /// <summary>Creates a control and begins listening for events.</summary>
     /// <param name="connection">The connected controller transport owned by the caller.</param>
@@ -141,11 +158,14 @@ public class VControl : IAsyncDisposable
                 var ev = new VLedEventArgs(vid, state);
                 OnLedUpdate?.Invoke(this, ev);
                 eventArgs = ev;
-            } else if (StartsWith("R:GETTHERMTEMP ")) {
+            } else if (StartsWith("R:THERMTEMP ") || StartsWith("R:GETTHERMTEMP ")) {
                 var (vid, sensor, temp) = ret.ParseThermTemp();
-                var ev = new VTemperatureSensorEventArgs(vid, sensor, temp);
-                OnTemperatureSensorUpdate?.Invoke(this, ev);
-                eventArgs = ev;
+                OnTemperatureSensorUpdate?.Invoke(this, new VTemperatureSensorEventArgs(vid, sensor, temp));
+            } else if (StartsWith("S:TEMP ") || StartsWith("R:GETTEMP ")) {
+                var (vid, temp) = ret.ParseTemperature();
+                OnTemperatureSensorUpdate?.Invoke(this, new VTemperatureSensorEventArgs(vid, TemperatureSensors.Standalone, temp));
+            } else if (StartsWith("S:STATUS ") && ret.ParseThermostatTemperatureStatus() is { } update) {
+                OnTemperatureSensorUpdate?.Invoke(this, update);
             }
         } catch { }
 

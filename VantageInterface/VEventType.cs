@@ -11,6 +11,6 @@ public enum VEventType
     TaskUpdate,
     /// <summary>A keypad button action.</summary>
     ButtonUpdate,
-    /// <summary>A thermostat temperature or setpoint reply.</summary>
+    /// <summary>A temperature or thermostat setpoint report.</summary>
     TemperatureSensorUpdate,
 }

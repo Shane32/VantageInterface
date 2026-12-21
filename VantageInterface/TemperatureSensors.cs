@@ -1,6 +1,6 @@
 namespace VantageInterface;
 
-/// <summary>Identifies the thermostat temperature or setpoint reported by the controller.</summary>
+/// <summary>Identifies the temperature reading or thermostat setpoint reported by the controller.</summary>
 public enum TemperatureSensors
 {
     /// <summary>The cooling setpoint.</summary>
@@ -11,4 +11,6 @@ public enum TemperatureSensors
     Indoor,
     /// <summary>The outdoor temperature.</summary>
     Outdoor,
+    /// <summary>A reading reported for a temperature sensor's own Vantage ID.</summary>
+    Standalone,
 }
