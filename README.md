@@ -37,9 +37,28 @@ control.OnLoadUpdate += (_, update) =>
 
 Keep the control and connection alive while listening. Use `OnDisconnected` to detect when the event stream ends.
 
-## Shared connections
+## Connection manager
 
-For a long-running application, keep a `VConnectionManager` at application scope. Acquire a lease with `await using var lease = await manager.AcquireAsync(host, cancellationToken);` and pass it to `VControl`. The manager shares connections by host string and closes idle sockets after the last lease is released. Dispose the manager asynchronously at shutdown.
+Keep one `VConnectionManager` for the lifetime of your application. Each operation acquires its own lease. Leases for the same host string share a TCP connection.
+
+```csharp
+using VantageInterface;
+
+await using var manager = new VConnectionManager();
+const string host = "192.168.1.15";
+Console.WriteLine(await ReadLoadAsync(manager, host, 219, CancellationToken.None));
+Console.WriteLine(await ReadLoadAsync(manager, host, 220, CancellationToken.None));
+
+static async Task<float> ReadLoadAsync(
+    VConnectionManager manager, string host, int loadVid, CancellationToken cancellationToken)
+{
+    await using var lease = await manager.AcquireAsync(host, cancellationToken);
+    await using var control = new VControl(lease);
+    return await control.Get.LoadAsync(loadVid, cancellationToken);
+}
+```
+
+Keep the lease and `VControl` alive for the duration of a status subscription. The manager checks for idle connections once per minute and closes sockets that have been idle for over 30 seconds with all leases released. Dispose the manager asynchronously at shutdown. [VConnectionManager.cs](VantageInterface/VConnectionManager.cs)
 
 ## Explore the API
 
