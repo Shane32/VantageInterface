@@ -19,6 +19,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="VantageInterface.Tests" />
     <Using Include="System.Globalization"/>
   </ItemGroup>
 </Project>
