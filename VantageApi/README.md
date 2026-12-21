@@ -58,3 +58,13 @@ query ReadLoad($homeId: ID!, $loadId: ID!) {
   }
 }
 ```
+
+Use `setLoadLevel` with a percentage from 0 to 100. Omit `rampSeconds` for an immediate change. A `sent` acknowledgment means the controller command was written. Use the `load` query to read back the actual level.
+
+```graphql
+mutation DimLoad($homeId: ID!, $loadId: ID!) {
+  setLoadLevel(homeId: $homeId, loadId: $loadId, level: 65, rampSeconds: 1.5) {
+    sent
+  }
+}
+```
