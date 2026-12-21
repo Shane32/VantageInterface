@@ -11,12 +11,17 @@ public partial class VConnectionManager
         private int _connectionCount;
         private DateTime _lastReleasedUtc;
 
-        public VConnectionInfo(Task<IVConnection> connectionTask, Func<DateTime> utcNow)
+        public VConnectionInfo(string host, Task<IVConnection> connectionTask, Func<DateTime> utcNow)
         {
+            Host = host;
             _connectionTask = connectionTask;
             _utcNow = utcNow;
             _lastReleasedUtc = utcNow();
         }
+
+        public string Host { get; }
+
+        public bool IsDisconnected => _connectionTask.Status == TaskStatus.RanToCompletion && !_connectionTask.Result.Connected;
 
         public ValueTask<IVConnection> AcquireAsync()
             => AcquireIfNotDisposedAsync() ?? throw new ObjectDisposedException(nameof(VConnectionManager));
@@ -50,7 +55,7 @@ public partial class VConnectionManager
                     _connectionCount--;
                     throw new ObjectDisposedException(nameof(VConnectionManager));
                 }
-                return new VConnectionMapper(connection, Release);
+                return new VConnectionMapper(connection, this, Release);
             }
         }
 
