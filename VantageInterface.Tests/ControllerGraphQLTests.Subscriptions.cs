@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net.WebSockets;
 using System.Text.Json;
 using GraphQL.SystemTextJson;
@@ -9,7 +10,7 @@ namespace VantageInterface.Tests;
 public sealed partial class ControllerGraphQLTests
 {
     [Fact]
-    public async Task HomeSubscriptionsAuthorizeAndReleaseIndependentDemandOnOneSocket()
+    public async Task HomeSubscriptionsAuthorizeAndReleaseIndependentDemandOnOneSocketAsync()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var token = deadline.Token;
@@ -46,11 +47,11 @@ public sealed partial class ControllerGraphQLTests
             ["second"] = (secondHome, "43", 73.5f),
         };
         using (var publishing = CancellationTokenSource.CreateLinkedTokenSource(token)) {
-            var updates = PublishUntilCancelledAsync(publishing.Token, () => {
+            var updates = PublishUntilCancelledAsync(() => {
                 firstController.Publish("S:LOAD 999 99");
                 firstController.Publish("S:LOAD 42 21.5");
                 secondController.Publish("S:LOAD 43 73.5");
-            });
+            }, publishing.Token);
             try {
                 var seen = new HashSet<string>();
                 while (seen.Count < expected.Count) {
@@ -93,7 +94,7 @@ public sealed partial class ControllerGraphQLTests
     }
 
     [Fact]
-    public async Task SlowSocketReceivesResubscribeSignalAndReleasesDemand()
+    public async Task SlowSocketReceivesResubscribeSignalAndReleasesDemandAsync()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var token = deadline.Token;
@@ -106,7 +107,7 @@ public sealed partial class ControllerGraphQLTests
 
         var controller = host.Manager.Controller;
         using (var publishing = CancellationTokenSource.CreateLinkedTokenSource(token)) {
-            var updates = PublishUntilCancelledAsync(publishing.Token, () => controller.Publish("S:LOAD 42 30"));
+            var updates = PublishUntilCancelledAsync(() => controller.Publish("S:LOAD 42 30"), publishing.Token);
             try {
                 await serializer.Blocked.Task.WaitAsync(token);
             } finally {
@@ -146,7 +147,7 @@ public sealed partial class ControllerGraphQLTests
     }
 
     [Fact]
-    public async Task ActiveSubscriptionGetsCurrentLevelsAfterControllerReconnects()
+    public async Task ActiveSubscriptionGetsCurrentLevelsAfterControllerReconnectsAsync()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var token = deadline.Token;
@@ -189,7 +190,7 @@ public sealed partial class ControllerGraphQLTests
     }
 
     [Fact]
-    public async Task LargeInitialSnapshotIsPacedToSocketDelivery()
+    public async Task LargeInitialSnapshotIsPacedToSocketDeliveryAsync()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var token = deadline.Token;
@@ -214,7 +215,7 @@ public sealed partial class ControllerGraphQLTests
             var update = LoadUpdate(message);
             Assert.False(update.GetProperty("resubscribeRequired").GetBoolean());
             Assert.True(update.GetProperty("controllerAvailable").GetBoolean());
-            Assert.True(received.Add(int.Parse(update.GetProperty("loadId").GetString()!)));
+            Assert.True(received.Add(int.Parse(update.GetProperty("loadId").GetString()!, CultureInfo.InvariantCulture)));
             Assert.Equal(37.5f, update.GetProperty("level").GetSingle());
         }
         Assert.Equal(loads, received.Order());
@@ -224,7 +225,7 @@ public sealed partial class ControllerGraphQLTests
     }
 
     [Fact]
-    public async Task LiveUpdateQueuedDuringInitialDeliveryFollowsSnapshotLevel()
+    public async Task LiveUpdateQueuedDuringInitialDeliveryFollowsSnapshotLevelAsync()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var token = deadline.Token;
@@ -300,7 +301,7 @@ public sealed partial class ControllerGraphQLTests
         }
     }
 
-    private static async Task PublishUntilCancelledAsync(CancellationToken cancellationToken, Action publish)
+    private static async Task PublishUntilCancelledAsync(Action publish, CancellationToken cancellationToken)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(25));
         try {

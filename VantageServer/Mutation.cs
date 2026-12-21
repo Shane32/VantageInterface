@@ -1,6 +1,5 @@
-﻿namespace VantageServer
+namespace VantageServer;
+
+public class Mutation
 {
-    public class Mutation
-    {
-    }
 }

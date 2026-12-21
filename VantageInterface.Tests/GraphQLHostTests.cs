@@ -17,7 +17,7 @@ namespace VantageInterface.Tests;
 public sealed class GraphQLHostTests
 {
     [Fact]
-    public async Task GraphQLStatusRequiresAuthentication()
+    public async Task GraphQLStatusRequiresAuthenticationAsync()
     {
         await using var host = new WebApplicationFactory<VantageApi.Program>();
         using var client = host.CreateClient();
@@ -28,7 +28,7 @@ public sealed class GraphQLHostTests
     }
 
     [Fact]
-    public async Task GraphQLStatusReturnsOkForAuthenticatedRequest()
+    public async Task GraphQLStatusReturnsOkForAuthenticatedRequestAsync()
     {
         await using var host = new WebApplicationFactory<VantageApi.Program>();
         await using var authenticatedHost = host.WithWebHostBuilder(builder => builder.ConfigureTestServices(services => {

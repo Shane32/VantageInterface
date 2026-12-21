@@ -88,8 +88,11 @@ public sealed class VConnection : IVConnection
     public bool Connected => Volatile.Read(ref _cts) != null;
 
     /// <summary>
-    /// Initializes a new connection to a Vantage processor.
+    /// Opens a TCP connection to a Vantage controller on port 3001 and enables status notifications.
     /// </summary>
+    /// <param name="host">The hostname or IP address of the controller.</param>
+    /// <param name="cancellationToken">A token that cancels the connection attempt.</param>
+    /// <returns>The open connection.</returns>
     public static Task<VConnection> ConnectAsync(string host, CancellationToken cancellationToken)
         => ConnectAsync(host, 3001, cancellationToken);
 
@@ -104,9 +107,9 @@ public sealed class VConnection : IVConnection
 #endif
             var bytes = Encoding.ASCII.GetBytes("STATUS ALL\r\nECHO 0 INFUSION\r\n");
             var stream = client.GetStream();
-#pragma warning disable CA1835 // Prefer the 'Memory'-based overloads for 'ReadAsync' and 'WriteAsync'
+#pragma warning disable CA1835 // The array-based WriteAsync overload supports .NET Standard 2.0.
             await stream.WriteAsync(bytes, 0, bytes.Length, cancellationToken).ConfigureAwait(false);
-#pragma warning restore CA1835 // Prefer the 'Memory'-based overloads for 'ReadAsync' and 'WriteAsync'
+#pragma warning restore CA1835
 
             return new VConnection(client, stream);
         } catch {
@@ -127,9 +130,9 @@ public sealed class VConnection : IVConnection
             if (!Connected)
                 throw new ObjectDisposedException(nameof(VConnection));
             cancellationToken.ThrowIfCancellationRequested();
-#pragma warning disable CA1835 // Prefer the 'Memory'-based overloads for 'ReadAsync' and 'WriteAsync'
+#pragma warning disable CA1835 // The array-based WriteAsync overload supports .NET Standard 2.0.
             await _networkStream!.WriteAsync(bytes, 0, bytes.Length, _ctsToken).ConfigureAwait(false);
-#pragma warning restore CA1835 // Prefer the 'Memory'-based overloads for 'ReadAsync' and 'WriteAsync'
+#pragma warning restore CA1835
             await _networkStream!.FlushAsync(_ctsToken).ConfigureAwait(false);
         }, cancellationToken);
 
@@ -152,6 +155,7 @@ public sealed class VConnection : IVConnection
     /// <summary>
     /// Disposes of the connection and waits for the receive loop to finish notifying listeners.
     /// </summary>
+    /// <returns>A task that completes when the connection has shut down.</returns>
     public ValueTask DisposeAsync()
     {
         Close();
@@ -162,7 +166,7 @@ public sealed class VConnection : IVConnection
     /// <inheritdoc/>
     public IAsyncEnumerable<string> AsyncNotifications => new NotificationSource(this).ToAsyncEnumerable();
 
-    private IDisposable Subscribe(IObserver<string> observer)
+    private Disposer Subscribe(IObserver<string> observer)
     {
         if (observer == null)
             throw new ArgumentNullException(nameof(observer));

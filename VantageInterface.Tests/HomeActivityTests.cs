@@ -18,12 +18,9 @@ public sealed class HomeActivityTests
         await using var subscription = activity.Enter(homeId, subscription: true);
         await using var otherSubscription = activity.Enter(otherHomeId, subscription: true);
 
-        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var registration = subscription.RemovalToken.Register(() => {
-            // A cancellation callback can interact with the activity tracker.
-            _ = activity.Enter(otherHomeId).DisposeAsync();
-            cancelled.SetResult();
-        });
+        var cancelled = new TaskCompletionSource<HomeActivity.Operation>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // A cancellation callback can interact with the activity tracker.
+        using var registration = subscription.RemovalToken.Register(() => cancelled.SetResult(activity.Enter(otherHomeId)));
 
         await using var removal = activity.BeginRemoval(homeId);
         try {
@@ -32,7 +29,7 @@ public sealed class HomeActivityTests
 
             var drained = removal.CancelSubscriptionsAndDrainAsync();
             Assert.Same(drained, removal.CancelSubscriptionsAndDrainAsync());
-            await cancelled.Task.WaitAsync(timeout.Token);
+            await using var operation = await cancelled.Task.WaitAsync(timeout.Token);
             Assert.False(command.RemovalToken.CanBeCanceled);
             Assert.False(otherSubscription.RemovalToken.IsCancellationRequested);
             await subscription.DisposeAsync();

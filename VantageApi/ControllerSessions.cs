@@ -2,7 +2,7 @@ using VantageInterface;
 
 namespace VantageApi;
 
-public sealed class ControllerSessions(VConnectionManager connections, ILogger<ControllerSessions> logger) : IAsyncDisposable
+public sealed partial class ControllerSessions(VConnectionManager connections, ILogger<ControllerSessions> logger) : IAsyncDisposable
 {
     private readonly object _gate = new();
     private readonly Dictionary<string, Entry> _sessions = new(StringComparer.Ordinal);
@@ -53,7 +53,7 @@ public sealed class ControllerSessions(VConnectionManager connections, ILogger<C
                 return new Lease(session.Control, session.Connection, () => ReleaseAsync(entry));
             } catch {
                 // Cancellation only releases this caller's demand. Cleanup is tracked by the service.
-                _ = ReleaseAsync(entry);
+                _ = ReleaseAsync(entry).AsTask();
                 throw;
             }
         }
@@ -100,14 +100,14 @@ public sealed class ControllerSessions(VConnectionManager connections, ILogger<C
             try {
                 await entry.OpenCancellation.CancelAsync().ConfigureAwait(false);
             } catch (Exception exception) {
-                logger.LogWarning(exception, "Failed to cancel a pending controller session for {Endpoint}.", entry.Endpoint);
+                LogPendingCancellationFailure(logger, entry.Endpoint, exception);
             }
 
             var session = await entry.Opened.Task.ConfigureAwait(false);
             await using var connection = session.Connection;
             await session.Control.DisposeAsync().ConfigureAwait(false);
         } catch (Exception exception) when (entry.Opened.Task.IsCompletedSuccessfully) {
-            logger.LogWarning(exception, "Failed to release a controller session for {Endpoint}.", entry.Endpoint);
+            LogReleaseFailure(logger, entry.Endpoint, exception);
         } catch (Exception) {
             // The failed acquisition was reported to its waiting callers.
         } finally {
@@ -120,6 +120,12 @@ public sealed class ControllerSessions(VConnectionManager connections, ILogger<C
             entry.Closed.SetResult();
         }
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Failed to cancel a pending controller session for {Endpoint}.")]
+    private static partial void LogPendingCancellationFailure(ILogger logger, string endpoint, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Failed to release a controller session for {Endpoint}.")]
+    private static partial void LogReleaseFailure(ILogger logger, string endpoint, Exception exception);
 
     public ValueTask DisposeAsync()
     {

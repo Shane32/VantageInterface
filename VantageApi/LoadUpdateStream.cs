@@ -19,10 +19,10 @@ internal sealed class LoadUpdateStream(
 
     private sealed class Operation(Guid homeId, IReadOnlySet<int> loads, CancellationToken socketCancellation) : IDisposable
     {
-        private const int Capacity = 32;
+        private const int CAPACITY = 32;
         private static readonly TimeSpan _retryFloor = TimeSpan.FromMilliseconds(250);
         private static readonly TimeSpan _retryCeiling = TimeSpan.FromSeconds(5);
-        private readonly Channel<LoadUpdate> _updates = Channel.CreateBounded<LoadUpdate>(Capacity);
+        private readonly Channel<LoadUpdate> _updates = Channel.CreateBounded<LoadUpdate>(CAPACITY);
         private CancellationTokenSource? _cancellation = CancellationTokenSource.CreateLinkedTokenSource(socketCancellation);
         private int _awaitingSend;
         private bool _overflowed;
@@ -118,7 +118,7 @@ internal sealed class LoadUpdateStream(
             if (Volatile.Read(ref _overflowed))
                 return false;
 
-            if (Interlocked.Increment(ref _awaitingSend) > Capacity) {
+            if (Interlocked.Increment(ref _awaitingSend) > CAPACITY) {
                 Sent();
                 Volatile.Write(ref _overflowed, true);
                 _updates.Writer.TryComplete();
@@ -150,7 +150,6 @@ internal sealed class LoadUpdateStream(
         private sealed class Generation(Operation operation, ControllerSessions.Lease lease)
         {
             private readonly object _gate = new();
-            private readonly CancellationTokenSource _disconnected = new();
             private SnapshotRead? _snapshotRead;
             private bool _ended;
 
@@ -158,7 +157,8 @@ internal sealed class LoadUpdateStream(
 
             public async Task ObserveAsync(CancellationToken cancellationToken)
             {
-                using var active = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _disconnected.Token);
+                using var disconnected = new CancellationTokenSource();
+                using var active = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, disconnected.Token);
                 lease.Control.OnLoadUpdate += Receive;
                 lease.Control.OnDisconnected += Disconnected;
                 try {
@@ -174,20 +174,29 @@ internal sealed class LoadUpdateStream(
                         // VControl publishes GETLOAD replies through the same callback as unsolicited changes.
                         // Keep the next snapshot read back until this load update has reached the socket.
                         // Drain a sent read so ending this operation cannot invalidate another home's shared connection.
-                        await lease.Control.Get.LoadAsync(loadId, _disconnected.Token).ConfigureAwait(false);
+                        await lease.Control.Get.LoadAsync(loadId, disconnected.Token).ConfigureAwait(false);
                         active.Token.ThrowIfCancellationRequested();
                         await read.Sent.Task.WaitAsync(active.Token).ConfigureAwait(false);
                     }
 
                     await Task.Delay(Timeout.InfiniteTimeSpan, active.Token).ConfigureAwait(false);
-                } catch (OperationCanceledException) when (_disconnected.IsCancellationRequested && !cancellationToken.IsCancellationRequested) {
+                } catch (OperationCanceledException) when (disconnected.IsCancellationRequested && !cancellationToken.IsCancellationRequested) {
                 } finally {
-                    lock (_gate) {
+                    lock (_gate)
                         _ended = true;
-                        _disconnected.Dispose();
-                    }
                     lease.Control.OnLoadUpdate -= Receive;
                     lease.Control.OnDisconnected -= Disconnected;
+                }
+
+                void Disconnected(object? sender, EventArgs args)
+                {
+                    lock (_gate) {
+                        if (_ended)
+                            return;
+
+                        _ended = true;
+                        disconnected.Cancel();
+                    }
                 }
             }
 
@@ -205,17 +214,6 @@ internal sealed class LoadUpdateStream(
 
                     if (operation.Enqueue(new LoadUpdate(operation.HomeId, args.Vid, args.Percent, ResubscribeRequired: false), snapshotSent))
                         ReceivedLevel = true;
-                }
-            }
-
-            private void Disconnected(object? sender, EventArgs args)
-            {
-                lock (_gate) {
-                    if (_ended)
-                        return;
-
-                    _ended = true;
-                    _disconnected.Cancel();
                 }
             }
 

@@ -11,7 +11,7 @@ namespace VantageApi;
 internal sealed class WebSocketAuthentication(IGraphQLSerializer serializer) : IWebSocketAuthenticationService
 {
     public const string BearerScheme = "WebSocketBearer";
-    private static readonly object TokenKey = new();
+    private static readonly object _tokenKey = new();
 
     public async Task AuthenticateAsync(IWebSocketConnection connection, string subProtocol, OperationMessage operationMessage)
     {
@@ -28,19 +28,19 @@ internal sealed class WebSocketAuthentication(IGraphQLSerializer serializer) : I
             return;
 
         // The HTTP authentication handler may have run before the init message arrived.
-        context.Items[TokenKey] = header.Parameter;
+        context.Items[_tokenKey] = header.Parameter;
         try {
             var result = await context.AuthenticateAsync(BearerScheme);
             if (result.Succeeded && result.Principal != null)
                 context.User = result.Principal;
         } finally {
-            context.Items.Remove(TokenKey);
+            context.Items.Remove(_tokenKey);
         }
     }
 
     internal static Task ReceiveTokenAsync(MessageReceivedContext context)
     {
-        if (context.HttpContext.Items.TryGetValue(TokenKey, out var token) && token is string tokenValue)
+        if (context.HttpContext.Items.TryGetValue(_tokenKey, out var token) && token is string tokenValue)
             context.Token = tokenValue;
         else
             context.NoResult();

@@ -38,14 +38,24 @@ internal static class VantageParser
         byte blue2 = byte.Parse(ret2[7], CultureInfo.InvariantCulture);
         byte green2 = byte.Parse(ret2[8], CultureInfo.InvariantCulture);
         BlinkRates blinkRate;
-        switch(ret2[9])
-        {
-            case "FAST": blinkRate = BlinkRates.Fast; break;
-            case "MEDIUM": blinkRate = BlinkRates.Fast; break;
-            case "SLOW": blinkRate = BlinkRates.Fast; break;
-            case "VERYSLOW": blinkRate = BlinkRates.Fast; break;
-            case "OFF": blinkRate = BlinkRates.Fast; break;
-            default: throw new InvalidOperationException("Cannot parse blink rate");
+        switch (ret2[9]) {
+            case "FAST":
+                blinkRate = BlinkRates.Fast;
+                break;
+            case "MEDIUM":
+                blinkRate = BlinkRates.Fast;
+                break;
+            case "SLOW":
+                blinkRate = BlinkRates.Fast;
+                break;
+            case "VERYSLOW":
+                blinkRate = BlinkRates.Fast;
+                break;
+            case "OFF":
+                blinkRate = BlinkRates.Fast;
+                break;
+            default:
+                throw new InvalidOperationException("Cannot parse blink rate");
         }
         return (vid, new LedState(mode, red1, blue1, green1, red2, blue2, green2, blinkRate));
     }
@@ -55,13 +65,21 @@ internal static class VantageParser
         string[] ret2 = value.Split(' ');
         int vid = int.Parse(ret2[1], CultureInfo.InvariantCulture);
         TemperatureSensors sensor;
-        switch(ret2[2])
-        {
-            case "COOL": sensor = TemperatureSensors.Cool; break;
-            case "HEAT": sensor = TemperatureSensors.Heat; break;
-            case "INDOOR": sensor = TemperatureSensors.Indoor; break;
-            case "OUTDOOR": sensor = TemperatureSensors.Outdoor; break;
-            default: throw new InvalidOperationException();
+        switch (ret2[2]) {
+            case "COOL":
+                sensor = TemperatureSensors.Cool;
+                break;
+            case "HEAT":
+                sensor = TemperatureSensors.Heat;
+                break;
+            case "INDOOR":
+                sensor = TemperatureSensors.Indoor;
+                break;
+            case "OUTDOOR":
+                sensor = TemperatureSensors.Outdoor;
+                break;
+            default:
+                throw new InvalidOperationException();
         }
         float temp = float.Parse(ret2[3], CultureInfo.InvariantCulture);
         return (vid, sensor, temp);

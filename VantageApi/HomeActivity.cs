@@ -2,7 +2,7 @@ using GraphQL;
 
 namespace VantageApi;
 
-public sealed class HomeActivity(ILogger<HomeActivity> logger)
+public sealed partial class HomeActivity(ILogger<HomeActivity> logger)
 {
     private readonly object _gate = new();
     private readonly Dictionary<Guid, Entry> _homes = [];
@@ -16,7 +16,7 @@ public sealed class HomeActivity(ILogger<HomeActivity> logger)
 
             var removalToken = subscription ? (entry.Subscriptions ??= new()).Token : default;
             entry.Count++;
-            return new Operation(removalToken, () => Leave(homeId, entry));
+            return new Operation(() => Leave(homeId, entry), removalToken);
         }
     }
 
@@ -54,11 +54,14 @@ public sealed class HomeActivity(ILogger<HomeActivity> logger)
             try {
                 await subscriptions.CancelAsync().ConfigureAwait(false);
             } catch (AggregateException exception) {
-                logger.LogWarning(exception, "A home subscription cancellation callback failed.");
+                LogSubscriptionCancellationFailure(logger, exception);
             }
         }
         await drained.ConfigureAwait(false);
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "A home subscription cancellation callback failed.")]
+    private static partial void LogSubscriptionCancellationFailure(ILogger logger, Exception exception);
 
     private void Leave(Guid homeId, Entry entry)
     {
@@ -100,7 +103,7 @@ public sealed class HomeActivity(ILogger<HomeActivity> logger)
     {
         private Action? _leave;
 
-        internal Operation(CancellationToken removalToken, Action leave)
+        internal Operation(Action leave, CancellationToken removalToken)
         {
             RemovalToken = removalToken;
             _leave = leave;

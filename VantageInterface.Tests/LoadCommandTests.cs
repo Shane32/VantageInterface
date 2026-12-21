@@ -7,7 +7,7 @@ namespace VantageInterface.Tests;
 public class LoadCommandTests
 {
     [Fact]
-    public async Task SetLoadAsyncSendsRequestedLevel()
+    public async Task SetLoadAsyncSendsRequestedLevelAsync()
     {
         await using var connection = new RecordingConnection();
         await using var control = new VControl(connection);
@@ -18,7 +18,7 @@ public class LoadCommandTests
     }
 
     [Fact]
-    public async Task RampLoadUsesTheProtocolDecimalSeparator()
+    public async Task RampLoadUsesTheProtocolDecimalSeparatorAsync()
     {
         var originalCulture = CultureInfo.CurrentCulture;
         try {
