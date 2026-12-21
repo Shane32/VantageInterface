@@ -218,12 +218,98 @@ public class ConnectionManagerShutdownTests
         Assert.Equal(1, replacement.DisposeCount);
     }
 
+    [Fact]
+    public async Task PreCancelledAcquisitionDoesNotStartConnection()
+    {
+        using var callerCancellation = new CancellationTokenSource();
+        callerCancellation.Cancel();
+        var connection = new TestConnection();
+        var connectCount = 0;
+        await using var manager = new TestConnectionManager(_ => {
+            connectCount++;
+            return Task.FromResult<IVConnection>(connection);
+        });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => manager.AcquireAsync("controller", callerCancellation.Token).AsTask());
+
+        Assert.Equal(0, connectCount);
+        using var lease = await manager.AcquireAsync("controller", default);
+        Assert.True(lease.Connected);
+        Assert.Equal(1, connectCount);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CancellingEitherWaiterKeepsSharedConnectionAndReleasesItsReservation(bool cancelFirst)
+    {
+        using var callerCancellation = new CancellationTokenSource();
+        var pendingConnection = new TaskCompletionSource<IVConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connection = new TestConnection();
+        var utcNow = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var connectCount = 0;
+        CancellationToken attemptToken = default;
+        await using var manager = new TestConnectionManager(cancellationToken => {
+            connectCount++;
+            attemptToken = cancellationToken;
+            return pendingConnection.Task.WaitAsync(cancellationToken);
+        }, () => utcNow);
+
+        var firstWait = manager.AcquireAsync("controller", cancelFirst ? callerCancellation.Token : default).AsTask();
+        var secondWait = manager.AcquireAsync("controller", cancelFirst ? default : callerCancellation.Token).AsTask();
+        var cancelledWait = cancelFirst ? firstWait : secondWait;
+        var remainingWait = cancelFirst ? secondWait : firstWait;
+        callerCancellation.Cancel();
+
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelledWait.WaitAsync(_testTimeout));
+        Assert.Equal(callerCancellation.Token, error.CancellationToken);
+        Assert.False(attemptToken.IsCancellationRequested);
+        Assert.False(remainingWait.IsCompleted);
+        pendingConnection.SetResult(connection);
+        using var lease = await remainingWait.WaitAsync(_testTimeout);
+        Assert.True(lease.Connected);
+        Assert.Equal(1, connectCount);
+
+        lease.Dispose();
+        utcNow += TimeSpan.FromMinutes(1);
+        await manager.SweepIdleConnectionsAsync();
+        Assert.Equal(1, connection.DisposeCount);
+    }
+
+    [Fact]
+    public async Task ConnectDeadlineAllowsRetryAndDisposesLateSocket()
+    {
+        var firstAttempt = new TaskCompletionSource<IVConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lateConnection = new TestConnection();
+        var replacement = new TestConnection();
+        var connectCount = 0;
+        await using var manager = new TestConnectionManager(_ => Interlocked.Increment(ref connectCount) == 1
+            ? firstAttempt.Task
+            : Task.FromResult<IVConnection>(replacement), connectTimeout: TimeSpan.FromMilliseconds(100));
+
+        try {
+            var acquisition = manager.AcquireAsync("controller", default).AsTask();
+            var error = await Assert.ThrowsAsync<TimeoutException>(() => acquisition.WaitAsync(_testTimeout));
+            Assert.Same(error, acquisition.Exception?.InnerException);
+
+            using var replacementLease = await manager.AcquireAsync("controller", default).AsTask().WaitAsync(_testTimeout);
+            Assert.True(replacementLease.Connected);
+            Assert.Equal(2, connectCount);
+        } finally {
+            firstAttempt.SetResult(lateConnection);
+        }
+
+        await lateConnection.Closing.Task.WaitAsync(_testTimeout);
+        Assert.Equal(1, lateConnection.DisposeCount);
+        Assert.True(replacement.Connected);
+    }
+
     private sealed class TestConnectionManager : VConnectionManager
     {
         private readonly Func<CancellationToken, Task<IVConnection>> _connect;
 
-        public TestConnectionManager(Func<CancellationToken, Task<IVConnection>> connect, Func<DateTime>? utcNow = null)
-            : base(utcNow ?? (() => DateTime.UtcNow))
+        public TestConnectionManager(Func<CancellationToken, Task<IVConnection>> connect, Func<DateTime>? utcNow = null, TimeSpan? connectTimeout = null)
+            : base(utcNow ?? (() => DateTime.UtcNow), connectTimeout)
         {
             _connect = connect;
         }
