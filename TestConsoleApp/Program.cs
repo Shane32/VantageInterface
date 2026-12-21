@@ -1,8 +1,7 @@
 using VantageInterface;
 
-//await Task.Delay(1);
-var vConnection = await VConnection.ConnectAsync("172.18.0.9", default);
-var vControl = new VControl(vConnection);
+await using var vConnection = await VConnection.ConnectAsync("172.18.0.9", default);
+await using var vControl = new VControl(vConnection);
 
 vControl.OnLoadUpdate += (object? source, VLoadEventArgs args2) =>
 {
@@ -21,30 +20,24 @@ vControl.OnLedUpdate += (object? source, VLedEventArgs args2) =>
     Console.WriteLine($"LED #{args2.Vid} set to state {args2.State}");
 };
 
-//await vControl.ConnectAsync();
-//vControl.Connect();
 Console.WriteLine("Getting load 219");
-//vControl.UpdateLoad(219);
 Console.WriteLine($"Value for load 219: {await vControl.Get.LoadAsync(219)}");
-Console.ReadLine();
+// Console input blocks while waiting for a line, so run the interactive pauses off the caller.
+await Task.Run(Console.ReadLine);
 Console.WriteLine("Getting led 1591");
 Console.WriteLine(await vControl.Get.LedAsync(1591));
 
 Console.WriteLine("Setting to 0%");
-vControl.Set.Load(219, 0);
+await vControl.Set.LoadAsync(219, 0);
 
-Console.ReadLine();
+await Task.Run(Console.ReadLine);
 
 Console.WriteLine("Setting to 50%");
-vControl.Set.Load(219, 50);
+await vControl.Set.LoadAsync(219, 50);
 
-Console.ReadLine();
+await Task.Run(Console.ReadLine);
 
 Console.WriteLine("Setting to 200%");
-vControl.Set.Load(219, 200);
+await vControl.Set.LoadAsync(219, 200);
 
-Console.ReadLine();
-
-vControl.Dispose();
-vConnection.Dispose();
-
+await Task.Run(Console.ReadLine);

@@ -8,7 +8,7 @@ namespace VantageInterface;
 /// <summary>
 /// Represents a connection to a Vantage processor, capable of sending and receiving lines of text.
 /// </summary>
-public sealed class VConnection : IObservable<string>, IAsyncDisposable, IVConnection
+public sealed class VConnection : IVConnection
 {
     private readonly TcpClient _client;
     private readonly NetworkStream _networkStream;
@@ -59,7 +59,7 @@ public sealed class VConnection : IObservable<string>, IAsyncDisposable, IVConne
                 error = exception;
         } finally {
             try {
-                Dispose();
+                Close();
             } finally {
                 lock (_listenersLock) {
                     _listenerError = error;
@@ -136,10 +136,7 @@ public sealed class VConnection : IObservable<string>, IAsyncDisposable, IVConne
         return sendTask.WaitAsync(cancellationToken);
     }
 
-    /// <summary>
-    /// Disposes of the connection and notifies all listeners of the disconnection.
-    /// </summary>
-    public void Dispose()
+    private void Close()
     {
         using var cts = Interlocked.Exchange(ref _cts, null);
         if (cts == null)
@@ -149,7 +146,6 @@ public sealed class VConnection : IObservable<string>, IAsyncDisposable, IVConne
             cts.Cancel();
         } finally {
             _client.Dispose();
-            GC.SuppressFinalize(this);
         }
     }
 
@@ -158,14 +154,15 @@ public sealed class VConnection : IObservable<string>, IAsyncDisposable, IVConne
     /// </summary>
     public ValueTask DisposeAsync()
     {
-        Dispose();
+        Close();
+        GC.SuppressFinalize(this);
         return new ValueTask(_listenerTask);
     }
 
     /// <inheritdoc/>
-    public IObservable<string> Notifications => this;
+    public IAsyncEnumerable<string> AsyncNotifications => new NotificationSource(this).ToAsyncEnumerable();
 
-    IDisposable IObservable<string>.Subscribe(IObserver<string> observer)
+    private IDisposable Subscribe(IObserver<string> observer)
     {
         if (observer == null)
             throw new ArgumentNullException(nameof(observer));
@@ -184,8 +181,14 @@ public sealed class VConnection : IObservable<string>, IAsyncDisposable, IVConne
         return new Disposer(null, observer);
     }
 
-    /// <inheritdoc/>
-    public IAsyncEnumerable<string> AsyncNotifications => Notifications.ToAsyncEnumerable();
+    private sealed class NotificationSource : IObservable<string>
+    {
+        private readonly VConnection _connection;
+
+        public NotificationSource(VConnection connection) => _connection = connection;
+
+        public IDisposable Subscribe(IObserver<string> observer) => _connection.Subscribe(observer);
+    }
 
     private class Disposer : IDisposable
     {

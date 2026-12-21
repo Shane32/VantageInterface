@@ -33,7 +33,6 @@ public class ConnectionManagerShutdownTests
         var manager = new TestConnectionManager(_ => connect.Task);
         var acquisition = manager.AcquireAsync("controller", default).AsTask();
 
-        manager.Dispose();
         var shutdown = manager.DisposeAsync().AsTask();
         Assert.Same(shutdown, manager.DisposeAsync().AsTask());
         Assert.False(shutdown.IsCompleted);
@@ -57,15 +56,15 @@ public class ConnectionManagerShutdownTests
         var utcNow = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         var connection = new TestConnection();
         await using var manager = new TestConnectionManager(_ => Task.FromResult<IVConnection>(connection), () => utcNow);
-        using var firstLease = await manager.AcquireAsync("controller", default);
-        using var secondLease = await manager.AcquireAsync("controller", default);
+        await using var firstLease = await manager.AcquireAsync("controller", default);
+        await using var secondLease = await manager.AcquireAsync("controller", default);
 
-        firstLease.Dispose();
+        await firstLease.DisposeAsync();
         utcNow += TimeSpan.FromMinutes(1);
         await manager.SweepIdleConnectionsAsync();
         Assert.Equal(0, connection.DisposeCount);
 
-        secondLease.Dispose();
+        await secondLease.DisposeAsync();
         utcNow += TimeSpan.FromSeconds(29);
         await manager.SweepIdleConnectionsAsync();
         Assert.Equal(0, connection.DisposeCount);
@@ -83,16 +82,16 @@ public class ConnectionManagerShutdownTests
         var secondConnection = new TestConnection();
         var connections = new Queue<IVConnection>(new[] { firstConnection, secondConnection });
         await using var manager = new TestConnectionManager(_ => Task.FromResult(connections.Dequeue()), () => utcNow);
-        using var firstLease = await manager.AcquireAsync("first", default);
-        using var secondLease = await manager.AcquireAsync("second", default);
+        await using var firstLease = await manager.AcquireAsync("first", default);
+        await using var secondLease = await manager.AcquireAsync("second", default);
 
-        firstLease.Dispose();
+        await firstLease.DisposeAsync();
         utcNow += TimeSpan.FromMinutes(1);
         await manager.SweepIdleConnectionsAsync();
         Assert.Equal(1, firstConnection.DisposeCount);
         Assert.Equal(0, secondConnection.DisposeCount);
 
-        secondLease.Dispose();
+        await secondLease.DisposeAsync();
         utcNow += TimeSpan.FromMinutes(1);
         await manager.SweepIdleConnectionsAsync();
         Assert.Equal(1, firstConnection.DisposeCount);
@@ -107,8 +106,8 @@ public class ConnectionManagerShutdownTests
         var secondConnection = new TestConnection();
         var connections = new Queue<IVConnection>(new[] { firstConnection, secondConnection });
         var manager = new TestConnectionManager(_ => Task.FromResult(connections.Dequeue()));
-        using var firstLease = await manager.AcquireAsync("first", default);
-        using var secondLease = await manager.AcquireAsync("second", default);
+        await using var firstLease = await manager.AcquireAsync("first", default);
+        await using var secondLease = await manager.AcquireAsync("second", default);
 
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => manager.DisposeAsync().AsTask());
 
@@ -127,15 +126,15 @@ public class ConnectionManagerShutdownTests
         await using var manager = new TestConnectionManager(cancellationToken => Interlocked.Increment(ref connectCount) == 1
             ? Task.FromResult<IVConnection>(firstConnection)
             : connectReplacement.Task.WaitAsync(cancellationToken));
-        using var staleLease = await manager.AcquireAsync("controller", default);
+        await using var staleLease = await manager.AcquireAsync("controller", default);
         firstConnection.Disconnect();
 
         var firstAcquisition = manager.AcquireAsync("controller", default).AsTask();
         var secondAcquisition = manager.AcquireAsync("controller", default).AsTask();
         connectReplacement.SetResult(replacement);
-        using var firstNewLease = await firstAcquisition.WaitAsync(_testTimeout);
-        using var secondNewLease = await secondAcquisition.WaitAsync(_testTimeout);
-        using var laterLease = await manager.AcquireAsync("controller", default);
+        await using var firstNewLease = await firstAcquisition.WaitAsync(_testTimeout);
+        await using var secondNewLease = await secondAcquisition.WaitAsync(_testTimeout);
+        await using var laterLease = await manager.AcquireAsync("controller", default);
 
         Assert.Equal(2, connectCount);
         Assert.Equal(1, firstConnection.DisposeCount);
@@ -153,14 +152,14 @@ public class ConnectionManagerShutdownTests
         var replacement = new TestConnection();
         var connections = new Queue<IVConnection>(new[] { firstConnection, otherConnection, replacement });
         await using var manager = new TestConnectionManager(_ => Task.FromResult(connections.Dequeue()));
-        using var staleLease = await manager.AcquireAsync("controller", default);
-        using var otherLease = await manager.AcquireAsync("other", default);
+        await using var staleLease = await manager.AcquireAsync("controller", default);
+        await using var otherLease = await manager.AcquireAsync("other", default);
 
         await manager.InvalidateAsync(staleLease);
-        using var replacementLease = await manager.AcquireAsync("controller", default);
+        await using var replacementLease = await manager.AcquireAsync("controller", default);
         await manager.InvalidateAsync(staleLease);
-        using var reusedReplacement = await manager.AcquireAsync("controller", default);
-        using var reusedOther = await manager.AcquireAsync("other", default);
+        await using var reusedReplacement = await manager.AcquireAsync("controller", default);
+        await using var reusedOther = await manager.AcquireAsync("other", default);
 
         Assert.False(staleLease.Connected);
         Assert.Equal(1, firstConnection.DisposeCount);
@@ -178,8 +177,8 @@ public class ConnectionManagerShutdownTests
         var otherConnection = new TestConnection();
         await using var manager = new TestConnectionManager(_ => Task.FromResult<IVConnection>(connection));
         await using var otherManager = new TestConnectionManager(_ => Task.FromResult<IVConnection>(otherConnection));
-        using var lease = await manager.AcquireAsync("controller", default);
-        using var otherLease = await otherManager.AcquireAsync("controller", default);
+        await using var lease = await manager.AcquireAsync("controller", default);
+        await using var otherLease = await otherManager.AcquireAsync("controller", default);
 
         await manager.InvalidateAsync(otherLease);
 
@@ -197,7 +196,7 @@ public class ConnectionManagerShutdownTests
         var replacement = new TestConnection();
         var connections = new Queue<IVConnection>(new[] { firstConnection, replacement });
         await using var manager = new TestConnectionManager(_ => Task.FromResult(connections.Dequeue()));
-        using var oldLease = await manager.AcquireAsync("controller", default);
+        await using var oldLease = await manager.AcquireAsync("controller", default);
         var retirement = manager.InvalidateAsync(oldLease).AsTask();
         Task shutdown;
 
@@ -205,7 +204,7 @@ public class ConnectionManagerShutdownTests
             await firstConnection.Closing.Task.WaitAsync(_testTimeout);
             var duplicateRetirement = manager.InvalidateAsync(oldLease).AsTask();
             Assert.Same(retirement, duplicateRetirement);
-            using var replacementLease = await manager.AcquireAsync("controller", default).AsTask().WaitAsync(_testTimeout);
+            await using var replacementLease = await manager.AcquireAsync("controller", default).AsTask().WaitAsync(_testTimeout);
             Assert.True(replacementLease.Connected);
             shutdown = manager.DisposeAsync().AsTask();
             Assert.False(shutdown.IsCompleted);
@@ -233,7 +232,7 @@ public class ConnectionManagerShutdownTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => manager.AcquireAsync("controller", callerCancellation.Token).AsTask());
 
         Assert.Equal(0, connectCount);
-        using var lease = await manager.AcquireAsync("controller", default);
+        await using var lease = await manager.AcquireAsync("controller", default);
         Assert.True(lease.Connected);
         Assert.Equal(1, connectCount);
     }
@@ -266,11 +265,11 @@ public class ConnectionManagerShutdownTests
         Assert.False(attemptToken.IsCancellationRequested);
         Assert.False(remainingWait.IsCompleted);
         pendingConnection.SetResult(connection);
-        using var lease = await remainingWait.WaitAsync(_testTimeout);
+        await using var lease = await remainingWait.WaitAsync(_testTimeout);
         Assert.True(lease.Connected);
         Assert.Equal(1, connectCount);
 
-        lease.Dispose();
+        await lease.DisposeAsync();
         utcNow += TimeSpan.FromMinutes(1);
         await manager.SweepIdleConnectionsAsync();
         Assert.Equal(1, connection.DisposeCount);
@@ -292,7 +291,7 @@ public class ConnectionManagerShutdownTests
             var error = await Assert.ThrowsAsync<TimeoutException>(() => acquisition.WaitAsync(_testTimeout));
             Assert.Same(error, acquisition.Exception?.InnerException);
 
-            using var replacementLease = await manager.AcquireAsync("controller", default).AsTask().WaitAsync(_testTimeout);
+            await using var replacementLease = await manager.AcquireAsync("controller", default).AsTask().WaitAsync(_testTimeout);
             Assert.True(replacementLease.Connected);
             Assert.Equal(2, connectCount);
         } finally {
@@ -318,7 +317,7 @@ public class ConnectionManagerShutdownTests
             => _connect(cancellationToken);
     }
 
-    private sealed class TestConnection : IVConnection, IAsyncDisposable
+    private sealed class TestConnection : IVConnection
     {
         private readonly Task _finishDisposal;
         private int _disposeCount;
@@ -332,22 +331,16 @@ public class ConnectionManagerShutdownTests
         public TaskCompletionSource Closing { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int DisposeCount => Volatile.Read(ref _disposeCount);
         public bool Connected => Volatile.Read(ref _disconnected) == 0;
-        public IObservable<string> Notifications => throw new NotSupportedException();
         public IAsyncEnumerable<string> AsyncNotifications => throw new NotSupportedException();
         public Task WriteLineAsync(string text, CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public void Disconnect() => Interlocked.Exchange(ref _disconnected, 1);
 
-        public void Dispose()
+        public ValueTask DisposeAsync()
         {
             Interlocked.Increment(ref _disposeCount);
             Disconnect();
             Closing.TrySetResult();
-        }
-
-        public ValueTask DisposeAsync()
-        {
-            Dispose();
             return new ValueTask(_finishDisposal);
         }
     }

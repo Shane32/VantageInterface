@@ -132,10 +132,7 @@ public partial class VConnectionManager
                 return;
             }
 
-            if (connection is IAsyncDisposable asyncDisposable)
-                await asyncDisposable.DisposeAsync().ConfigureAwait(false);
-            else
-                connection.Dispose();
+            await connection.DisposeAsync().ConfigureAwait(false);
         }
     }
 }

@@ -2,13 +2,18 @@ using System.Diagnostics;
 
 namespace VantageInterface;
 
-public class VControl : IDisposable
+public class VControl : IAsyncDisposable
 {
     //private variables
     private readonly IVConnection _connection;
     private event Action<string?>? _gotText;
     private readonly CancellationTokenSource _cancellationTokenSource = new();
-    private bool _connected => !_cancellationTokenSource.IsCancellationRequested;
+    private readonly CancellationToken _lifetime;
+    private readonly object _lifetimeLock = new();
+    private readonly Task _eventsTask;
+    private readonly Task _responsesTask;
+    private bool _lifetimeDisposed;
+    private bool _connected => !_lifetime.IsCancellationRequested;
 
     //properties
     public VControlExecute Execute { get; }
@@ -34,42 +39,55 @@ public class VControl : IDisposable
         Get = new VControlGet(this);
         Set = new VControlSet(this);
         _connection = connection;
-        _ = StartListening1Async();
-        _ = StartListening2Async();
+        _lifetime = _cancellationTokenSource.Token;
+        _eventsTask = ListenForEventsAsync();
+        _responsesTask = ListenForResponsesAsync();
+    }
 
-        async Task StartListening1Async()
-        {
-            // events get synchronized back to the caller's context
+    private async Task ListenForEventsAsync()
+    {
+        try {
+            // Preserve dispatch on the caller's context for typed events.
+            await foreach (var text in _connection.AsyncNotifications.WithCancellation(_lifetime).ConfigureAwait(true))
+                OnNext(text);
+        } catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) {
+        } catch (Exception exception) {
+            Debug.WriteLine(exception);
+        } finally {
+            StopListening();
             try {
-                await foreach (var txt in _connection.AsyncNotifications.WithCancellation(_cancellationTokenSource.Token).ConfigureAwait(true)) {
-                    OnNext(txt);
-                }
-            } finally {
-                if (!_cancellationTokenSource.IsCancellationRequested)
-                    _cancellationTokenSource.Cancel();
                 OnDisconnected?.Invoke(this, EventArgs.Empty);
-            }
-        }
-
-        async Task StartListening2Async()
-        {
-            // gotText gets called on a threadpool thread, so synchronous calls to WaitFor work properly
-            try {
-                await foreach (var txt in _connection.AsyncNotifications.WithCancellation(_cancellationTokenSource.Token).ConfigureAwait(false)) {
-                    _gotText?.Invoke(txt);
-                }
-            } finally {
-                if (!_cancellationTokenSource.IsCancellationRequested)
-                    _cancellationTokenSource.Cancel();
-                Debug.WriteLine("Connection closed");
-                _gotText?.Invoke(null);
+            } catch (Exception exception) {
+                Debug.WriteLine(exception);
             }
         }
     }
 
-    internal void WriteLine(string str)
+    private async Task ListenForResponsesAsync()
     {
-        WriteLineAsync(str, default).GetAwaiter().GetResult();
+        try {
+            await foreach (var text in _connection.AsyncNotifications.WithCancellation(_lifetime).ConfigureAwait(false))
+                _gotText?.Invoke(text);
+        } catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) {
+        } catch (Exception exception) {
+            Debug.WriteLine(exception);
+        } finally {
+            StopListening();
+            _gotText?.Invoke(null);
+        }
+    }
+
+    private void StopListening()
+    {
+        lock (_lifetimeLock) {
+            if (_connected) {
+                try {
+                    _cancellationTokenSource.Cancel();
+                } catch (AggregateException exception) {
+                    Debug.WriteLine(exception);
+                }
+            }
+        }
     }
 
     internal Task WriteLineAsync(string str, CancellationToken cancellationToken = default)
@@ -113,48 +131,17 @@ public class VControl : IDisposable
         bool StartsWith(string value) => ret.StartsWith(value, StringComparison.Ordinal);
     }
 
-    public void Dispose()
+    public async ValueTask DisposeAsync()
     {
-        if (!_cancellationTokenSource.IsCancellationRequested)
-            _cancellationTokenSource.Cancel();
-        GC.SuppressFinalize(this);
-    }
-
-    internal string WaitFor(string commandToSend, string commandToWaitFor)
-    {
-        if (!_connected)
-            throw new ObjectDisposedException(nameof(VControl));
-        if (!commandToWaitFor.EndsWith(" ", StringComparison.Ordinal))
-            commandToWaitFor += " ";
-        string? result = null;
-        using var manualResetEvent = new ManualResetEvent(false);
-        void task(string? command)
-        {
-            if (command == null) {
-                _gotText -= task;
-                Interlocked.MemoryBarrier();
-                manualResetEvent.Set();
-                return;
-            } else {
-                if (command.StartsWith(commandToWaitFor, StringComparison.Ordinal)) {
-                    _gotText -= task;
-                    result = command;
-                    Interlocked.MemoryBarrier();
-                    manualResetEvent.Set();
-                }
+        StopListening();
+        await Task.WhenAll(_eventsTask, _responsesTask).ConfigureAwait(false);
+        lock (_lifetimeLock) {
+            if (!_lifetimeDisposed) {
+                _lifetimeDisposed = true;
+                _cancellationTokenSource.Dispose();
             }
         }
-        _gotText += task;
-        if (!_connected) {
-            _gotText -= task;
-            throw new ObjectDisposedException(nameof(VControl));
-        }
-        WriteLine(commandToSend);
-        manualResetEvent.WaitOne();
-        Interlocked.MemoryBarrier();
-        if (result == null)
-            throw new ObjectDisposedException(nameof(VControl));
-        return result;
+        GC.SuppressFinalize(this);
     }
 
     internal async Task<string> WaitForAsync(string commandToSend, string commandToWaitFor, CancellationToken cancellationToken = default)

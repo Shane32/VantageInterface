@@ -8,8 +8,8 @@ public class LoadCommandTests
     [Fact]
     public async Task SetLoadAsyncSendsRequestedLevel()
     {
-        using var connection = new RecordingConnection();
-        using var control = new VControl(connection);
+        await using var connection = new RecordingConnection();
+        await using var control = new VControl(connection);
 
         await control.Set.LoadAsync(42, 35);
 
@@ -20,7 +20,6 @@ public class LoadCommandTests
     {
         public List<string> Writes { get; } = new();
         public bool Connected => true;
-        public IObservable<string> Notifications => throw new NotSupportedException();
         public IAsyncEnumerable<string> AsyncNotifications => ReadAsync();
 
         public Task WriteLineAsync(string text, CancellationToken cancellationToken)
@@ -30,9 +29,7 @@ public class LoadCommandTests
             return Task.CompletedTask;
         }
 
-        public void Dispose()
-        {
-        }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 
         private static async IAsyncEnumerable<string> ReadAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
         {

@@ -19,8 +19,8 @@ namespace VantageServer.Types
 
         public async Task<Load> Load([Id] int id, CancellationToken cancellationToken)
         {
-            using var connection = await _connections.AcquireAsync(IpAddress, cancellationToken);
-            using var control = new VControl(connection);
+            await using var connection = await _connections.AcquireAsync(IpAddress, cancellationToken);
+            await using var control = new VControl(connection);
             return new Load(id, await control.Get.LoadAsync(id));
         }
 
@@ -31,8 +31,8 @@ namespace VantageServer.Types
             if (!enumerator.MoveNext())
                 return list;
 
-            using var connection = await _connections.AcquireAsync(IpAddress, cancellationToken);
-            using var control = new VControl(connection);
+            await using var connection = await _connections.AcquireAsync(IpAddress, cancellationToken);
+            await using var control = new VControl(connection);
             do {
                 var id = enumerator.Current;
                 list.Add(new Load(id, await control.Get.LoadAsync(id)));
