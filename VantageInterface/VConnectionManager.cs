@@ -178,6 +178,9 @@ public partial class VConnectionManager : IAsyncDisposable
     protected virtual async Task<IVConnection> CreateNewConnectionAsync(string host, CancellationToken cancellationToken)
         => await VConnection.ConnectAsync(host, cancellationToken).ConfigureAwait(false);
 
+    internal static IVConnection GetPhysicalConnection(IVConnection connection)
+        => connection is VConnectionMapper mapper ? mapper.Connection : connection;
+
     /// <summary>
     /// Maps a virtual connection to a real connection.
     /// Disposing of the virtual connection releases its lease.
@@ -197,6 +200,8 @@ public partial class VConnectionManager : IAsyncDisposable
         public VConnectionInfo Entry { get; }
 
         public bool Connected => _vConnection.Connected;
+
+        public IVConnection Connection => _vConnection;
 
         public IAsyncEnumerable<string> AsyncNotifications => _vConnection.AsyncNotifications;
 
