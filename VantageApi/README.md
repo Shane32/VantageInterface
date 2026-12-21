@@ -6,7 +6,7 @@ Send an access token as `Authorization: Bearer <token>` and POST `{ "query": "{ 
 
 WebSocket clients use the `graphql-transport-ws` subprotocol on `/graphql`. Send `{"type":"connection_init","payload":{"Authorization":"Bearer <token>"}}` and wait for `connection_ack` before starting a GraphQL operation.
 
-Use `subscription { loadUpdates(homeId: "<home ID>") { homeId loadId level resubscribeRequired } }` for live updates to the home's configured loads. Complete the operation when leaving the home. If delivery falls behind, the final event has `resubscribeRequired: true` and the operation completes. Start a new subscription and query current levels to refresh the display.
+Use `subscription { loadUpdates(homeId: "<home ID>") { homeId loadId level controllerAvailable resubscribeRequired } }` for current levels and live updates to the home's configured loads. The operation sends a `controllerAvailable: false` event with no load ID or level when the controller goes offline. It retries while the operation is active and sends fresh levels after reconnecting. Complete the operation when leaving the home. If delivery falls behind, the final event has `resubscribeRequired: true` and the operation completes. A new subscription refreshes the display with current levels.
 
 ## Registering homes
 

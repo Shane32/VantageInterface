@@ -51,10 +51,10 @@ public sealed partial class ControllerGraphQLTests
     private static async Task<string> AddTestHomeAsync(HttpClient client)
         => await AddTestHomeAsync(client, "192.168.42.15", 42);
 
-    private static async Task<string> AddTestHomeAsync(HttpClient client, string endpoint, int loadId)
+    private static async Task<string> AddTestHomeAsync(HttpClient client, string endpoint, params int[] loadIds)
     {
         var response = await SendAsync(client, "alice", $$"""
-            mutation { addHome(label: "Home", controllerAddress: "{{endpoint}}", loadIds: [{{loadId}}]) { id } }
+            mutation { addHome(label: "Home", controllerAddress: "{{endpoint}}", loadIds: [{{string.Join(",", loadIds)}}]) { id } }
             """);
         Assert.False(response.TryGetProperty("errors", out _), response.ToString());
         return response.GetProperty("data").GetProperty("addHome").GetProperty("id").GetString()!;
@@ -139,6 +139,13 @@ public sealed partial class ControllerGraphQLTests
 
         public RecordingController GetController(string endpoint) => _controllers.GetOrAdd(endpoint, _ => new RecordingController());
 
+        public RecordingController ReplaceController(string endpoint, float level)
+        {
+            var replacement = new RecordingController(level);
+            _controllers[endpoint] = replacement;
+            return replacement;
+        }
+
         public Task ExpireIdleAsync()
         {
             _clock.Advance();
@@ -160,7 +167,7 @@ public sealed partial class ControllerGraphQLTests
         }
     }
 
-    private sealed class RecordingController : IVConnection
+    private sealed class RecordingController(float level = 37.5f) : IVConnection
     {
         private readonly List<ChannelWriter<string>> _listeners = [];
         private bool _connected = true;
@@ -173,8 +180,8 @@ public sealed partial class ControllerGraphQLTests
         {
             cancellationToken.ThrowIfCancellationRequested();
             Writes.Enqueue(text);
-            if (text == "GETLOAD 42")
-                Publish("R:GETLOAD 42 37.5");
+            if (text.StartsWith("GETLOAD ", StringComparison.Ordinal))
+                Publish(FormattableString.Invariant($"R:{text} {level}"));
             return Task.CompletedTask;
         }
 
