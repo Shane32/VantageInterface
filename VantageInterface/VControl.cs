@@ -4,6 +4,7 @@ namespace VantageInterface;
 
 public class VControl : IAsyncDisposable
 {
+    private static readonly TimeSpan _defaultCommandTimeout = TimeSpan.FromSeconds(10);
     //private variables
     private readonly IVConnection _connection;
     private readonly VCommandReplies _commandReplies;
@@ -11,6 +12,7 @@ public class VControl : IAsyncDisposable
     private readonly CancellationToken _lifetime;
     private readonly object _lifetimeLock = new();
     private readonly Task _eventsTask;
+    private readonly TimeSpan _commandTimeout;
     private bool _lifetimeDisposed;
     private bool _connected => !_lifetime.IsCancellationRequested;
 
@@ -30,7 +32,11 @@ public class VControl : IAsyncDisposable
     /// <summary>
     /// Initializes a new instance.
     /// </summary>
-    public VControl(IVConnection connection)
+    public VControl(IVConnection connection) : this(connection, _defaultCommandTimeout)
+    {
+    }
+
+    internal VControl(IVConnection connection, TimeSpan commandTimeout)
     {
         if (!connection.Connected)
             throw new ArgumentException("Connection must be connected.", nameof(connection));
@@ -38,6 +44,7 @@ public class VControl : IAsyncDisposable
         Get = new VControlGet(this);
         Set = new VControlSet(this);
         _connection = connection;
+        _commandTimeout = commandTimeout;
         _commandReplies = VCommandReplies.ForConnection(VConnectionManager.GetPhysicalConnection(connection));
         _lifetime = _cancellationTokenSource.Token;
         _eventsTask = ListenForEventsAsync();
@@ -75,9 +82,23 @@ public class VControl : IAsyncDisposable
         }
     }
 
-    internal Task WriteLineAsync(string str, CancellationToken cancellationToken = default)
+    internal async Task WriteLineAsync(string str, CancellationToken cancellationToken = default)
     {
-        return _connection.WriteLineAsync(str, cancellationToken);
+        if (!_connected)
+            throw new ObjectDisposedException(nameof(VControl));
+
+        if (!cancellationToken.CanBeCanceled) {
+            await _connection.WriteLineAsync(str, _lifetime).ConfigureAwait(false);
+            return;
+        }
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime);
+        try {
+            linked.Token.ThrowIfCancellationRequested();
+            await _connection.WriteLineAsync(str, linked.Token).ConfigureAwait(false);
+        } catch (OperationCanceledException exception) when (exception.CancellationToken == linked.Token && cancellationToken.IsCancellationRequested) {
+            throw new OperationCanceledException(exception.Message, exception, cancellationToken);
+        }
     }
 
     private void OnNext(string ret)
@@ -137,9 +158,13 @@ public class VControl : IAsyncDisposable
             throw new ObjectDisposedException(nameof(VControl));
 
         if (!cancellationToken.CanBeCanceled)
-            return await _commandReplies.SendAsync(commandToSend, commandToWaitFor, _lifetime).ConfigureAwait(false);
+            return await _commandReplies.SendAsync(_connection, commandToSend, commandToWaitFor, _commandTimeout, _lifetime).ConfigureAwait(false);
 
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime);
-        return await _commandReplies.SendAsync(commandToSend, commandToWaitFor, linked.Token).ConfigureAwait(false);
+        try {
+            return await _commandReplies.SendAsync(_connection, commandToSend, commandToWaitFor, _commandTimeout, linked.Token).ConfigureAwait(false);
+        } catch (OperationCanceledException exception) when (exception.CancellationToken == linked.Token && cancellationToken.IsCancellationRequested) {
+            throw new OperationCanceledException(exception.Message, exception, cancellationToken);
+        }
     }
 }

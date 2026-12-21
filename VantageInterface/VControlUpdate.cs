@@ -9,56 +9,56 @@ public class VControlUpdate
         _control = control;
     }
 
-    public async Task LoadAsync(int vid)
+    public async Task LoadAsync(int vid, CancellationToken cancellationToken = default)
     {
         //request that the current level of a specified load be updated
-        await _control.WriteLineAsync($"GETLOAD {vid}").ConfigureAwait(false);
+        await _control.WriteLineAsync($"GETLOAD {vid}", cancellationToken).ConfigureAwait(false);
     }
 
-    public Task LedAsync(int vid)
+    public Task LedAsync(int vid, CancellationToken cancellationToken = default)
     {
-        return _control.WriteLineAsync($"GETLED {vid}");
+        return _control.WriteLineAsync($"GETLED {vid}", cancellationToken);
     }
 
-    public Task TaskAsync(int vid)
+    public Task TaskAsync(int vid, CancellationToken cancellationToken = default)
     {
-        return _control.WriteLineAsync($"GETTASK {vid}");
+        return _control.WriteLineAsync($"GETTASK {vid}", cancellationToken);
     }
 
-    public Task TemperatureAsync(int vid)
+    public Task TemperatureAsync(int vid, CancellationToken cancellationToken = default)
     {
-        return _control.WriteLineAsync($"GETTEMP {vid}");
+        return _control.WriteLineAsync($"GETTEMP {vid}", cancellationToken);
     }
 
-    public Task ThermostatCoolSetpointAsync(int vid)
+    public Task ThermostatCoolSetpointAsync(int vid, CancellationToken cancellationToken = default)
     {
-        return _control.WriteLineAsync($"GETTHERMTEMP {vid} COOL");
+        return _control.WriteLineAsync($"GETTHERMTEMP {vid} COOL", cancellationToken);
     }
 
-    public Task ThermostatHeatSetpointAsync(int vid)
+    public Task ThermostatHeatSetpointAsync(int vid, CancellationToken cancellationToken = default)
     {
-        return _control.WriteLineAsync($"GETTHERMTEMP {vid} HEAT");
+        return _control.WriteLineAsync($"GETTHERMTEMP {vid} HEAT", cancellationToken);
     }
-    public Task ThermostatIndoorTemperatureAsync(int vid)
+    public Task ThermostatIndoorTemperatureAsync(int vid, CancellationToken cancellationToken = default)
     {
-        return _control.WriteLineAsync($"GETTHERMTEMP {vid} INDOOR");
+        return _control.WriteLineAsync($"GETTHERMTEMP {vid} INDOOR", cancellationToken);
     }
-    public Task ThermostatOutdoorTemperatureAsync(int vid)
+    public Task ThermostatOutdoorTemperatureAsync(int vid, CancellationToken cancellationToken = default)
     {
-        return _control.WriteLineAsync($"GETTHERMTEMP {vid} OUTDOOR");
+        return _control.WriteLineAsync($"GETTHERMTEMP {vid} OUTDOOR", cancellationToken);
     }
-    public Task ThermostatFanModeAsync(int vid)
+    public Task ThermostatFanModeAsync(int vid, CancellationToken cancellationToken = default)
     {
-        return _control.WriteLineAsync($"GETTHERMFAN {vid}");
-    }
-
-    public Task ThermostatModeAsync(int vid)
-    {
-        return _control.WriteLineAsync($"GETTHERMOP {vid}");
+        return _control.WriteLineAsync($"GETTHERMFAN {vid}", cancellationToken);
     }
 
-    public Task ThermostatNightModeAsync(int vid)
+    public Task ThermostatModeAsync(int vid, CancellationToken cancellationToken = default)
     {
-        return _control.WriteLineAsync($"GETTHERMDAY {vid}");
+        return _control.WriteLineAsync($"GETTHERMOP {vid}", cancellationToken);
+    }
+
+    public Task ThermostatNightModeAsync(int vid, CancellationToken cancellationToken = default)
+    {
+        return _control.WriteLineAsync($"GETTHERMDAY {vid}", cancellationToken);
     }
 }
