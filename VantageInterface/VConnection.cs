@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net.Sockets;
 using System.Text;
 using Shane32.AsyncResetEvents;
@@ -7,73 +8,99 @@ namespace VantageInterface;
 /// <summary>
 /// Represents a connection to a Vantage processor, capable of sending and receiving lines of text.
 /// </summary>
-public sealed class VConnection : IObservable<string>, IDisposable, IVConnection
+public sealed class VConnection : IObservable<string>, IAsyncDisposable, IVConnection
 {
     private readonly TcpClient _client;
     private readonly NetworkStream _networkStream;
     private CancellationTokenSource? _cts = new();
     private readonly CancellationToken _ctsToken;
     private readonly AsyncDelegatePump _delegatePump = new();
-    private readonly ConcurrentSet<IObserver<string>> _listeners = new();
+    private readonly Task _listenerTask;
+    private readonly object _listenersLock = new();
+    private ConcurrentSet<IObserver<string>>? _listeners;
+    private Exception? _listenerError;
 
     private VConnection(TcpClient tcpClient, NetworkStream networkStream)
     {
         _ctsToken = _cts.Token;
         _client = tcpClient;
         _networkStream = networkStream;
-        ListenerAsync();
+        _listeners = new();
+        _listenerTask = ListenAsync(_listeners);
     }
 
     /// <summary>
     /// Listens to responses over the TCP connection, and broadcasts each line of text received.
     /// </summary>
-    private async void ListenerAsync()
+    private async Task ListenAsync(ConcurrentSet<IObserver<string>> listeners)
     {
-        // monitoring the cancellationtoken is not necessary as disposing the class will dispose the stream
+        Exception? error = null;
         try {
             using var reader = new StreamReader(_networkStream, Encoding.UTF8, false, 8192, true);
-            while (!_ctsToken.IsCancellationRequested) {
-                // note: because ConfigureAwait(false) vs true, listener.OnNext will not be synchronized
-                // back to the caller's context
+            while (Connected) {
 #if NET7_0_OR_GREATER
                 string? line = await reader.ReadLineAsync(_ctsToken).ConfigureAwait(false);
 #else
                 string? line = await reader.ReadLineAsync().ConfigureAwait(false);
 #endif
-
-                if (line == null) {
-                    // End of stream, break the loop
+                if (line == null || !Connected)
                     break;
-                }
 
-                foreach (var listener in _listeners) {
-                    listener.OnNext(line);
+                foreach (var listener in listeners) {
+                    try {
+                        listener.OnNext(line);
+                    } catch (Exception exception) {
+                        Debug.WriteLine(exception);
+                    }
                 }
             }
+        } catch (Exception exception) {
+            if (Connected)
+                error = exception;
         } finally {
-            Dispose();
-            foreach (var listener in _listeners) {
-                listener.OnCompleted();
+            try {
+                Dispose();
+            } finally {
+                lock (_listenersLock) {
+                    _listenerError = error;
+                    _listeners = null;
+                }
+
+                foreach (var listener in listeners)
+                    NotifyTerminal(listener, error);
             }
         }
     }
 
-    private bool _disposed => _ctsToken.IsCancellationRequested;
+    private static void NotifyTerminal(IObserver<string> listener, Exception? error)
+    {
+        try {
+            if (error == null)
+                listener.OnCompleted();
+            else
+                listener.OnError(error);
+        } catch (Exception exception) {
+            Debug.WriteLine(exception);
+        }
+    }
 
     /// <inheritdoc/>
-    public bool Connected => !_disposed;
+    public bool Connected => Volatile.Read(ref _cts) != null;
 
     /// <summary>
     /// Initializes a new connection to a Vantage processor.
     /// </summary>
-    public static async Task<VConnection> ConnectAsync(string host, CancellationToken cancellationToken)
+    public static Task<VConnection> ConnectAsync(string host, CancellationToken cancellationToken)
+        => ConnectAsync(host, 3001, cancellationToken);
+
+    internal static async Task<VConnection> ConnectAsync(string host, int port, CancellationToken cancellationToken)
     {
         var client = new TcpClient();
         try {
 #if NET5_0_OR_GREATER
-            await client.ConnectAsync(host, 3001, cancellationToken).ConfigureAwait(false);
+            await client.ConnectAsync(host, port, cancellationToken).ConfigureAwait(false);
 #else
-            await client.ConnectAsync(host, 3001).WaitAsync(cancellationToken).ConfigureAwait(false);
+            await client.ConnectAsync(host, port).WaitAsync(cancellationToken).ConfigureAwait(false);
 #endif
             var bytes = Encoding.ASCII.GetBytes("STATUS ALL\r\nECHO 0 INFUSION\r\n");
             var stream = client.GetStream();
@@ -91,13 +118,13 @@ public sealed class VConnection : IObservable<string>, IDisposable, IVConnection
     /// <inheritdoc/>
     public Task WriteLineAsync(string text, CancellationToken cancellationToken)
     {
-        if (_disposed)
+        if (!Connected)
             throw new ObjectDisposedException(nameof(VConnection));
         cancellationToken.ThrowIfCancellationRequested();
 
         var bytes = Encoding.ASCII.GetBytes(text + "\r\n");
         var sendTask = _delegatePump.SendAsync(async () => {
-            if (_disposed)
+            if (!Connected)
                 throw new ObjectDisposedException(nameof(VConnection));
             cancellationToken.ThrowIfCancellationRequested();
 #pragma warning disable CA1835 // Prefer the 'Memory'-based overloads for 'ReadAsync' and 'WriteAsync'
@@ -114,14 +141,25 @@ public sealed class VConnection : IObservable<string>, IDisposable, IVConnection
     /// </summary>
     public void Dispose()
     {
-        var cts = Interlocked.Exchange(ref _cts, null);
+        using var cts = Interlocked.Exchange(ref _cts, null);
+        if (cts == null)
+            return;
+
         try {
-            cts?.Cancel();
-            cts?.Dispose();
-        } catch { }
-        _networkStream.Dispose();
-        _client.Dispose();
-        GC.SuppressFinalize(this);
+            cts.Cancel();
+        } finally {
+            _client.Dispose();
+            GC.SuppressFinalize(this);
+        }
+    }
+
+    /// <summary>
+    /// Disposes of the connection and waits for the receive loop to finish notifying listeners.
+    /// </summary>
+    public ValueTask DisposeAsync()
+    {
+        Dispose();
+        return new ValueTask(_listenerTask);
     }
 
     /// <inheritdoc/>
@@ -129,8 +167,21 @@ public sealed class VConnection : IObservable<string>, IDisposable, IVConnection
 
     IDisposable IObservable<string>.Subscribe(IObserver<string> observer)
     {
-        _listeners.Add(observer);
-        return new Disposer(this, observer);
+        if (observer == null)
+            throw new ArgumentNullException(nameof(observer));
+
+        Exception? error;
+        lock (_listenersLock) {
+            if (_listeners != null) {
+                _listeners.Add(observer);
+                return new Disposer(this, observer);
+            }
+
+            error = _listenerError;
+        }
+
+        NotifyTerminal(observer, error);
+        return new Disposer(null, observer);
     }
 
     /// <inheritdoc/>
@@ -141,7 +192,7 @@ public sealed class VConnection : IObservable<string>, IDisposable, IVConnection
         private VConnection? _connection;
         private readonly IObserver<string> _observer;
 
-        public Disposer(VConnection connection, IObserver<string> observer)
+        public Disposer(VConnection? connection, IObserver<string> observer)
         {
             _connection = connection;
             _observer = observer;
@@ -149,7 +200,13 @@ public sealed class VConnection : IObservable<string>, IDisposable, IVConnection
 
         public void Dispose()
         {
-            Interlocked.Exchange(ref _connection, null)?._listeners.Remove(_observer);
+            var connection = Interlocked.Exchange(ref _connection, null);
+            if (connection == null)
+                return;
+
+            lock (connection._listenersLock) {
+                connection._listeners?.Remove(_observer);
+            }
         }
     }
 }
