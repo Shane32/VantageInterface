@@ -9,9 +9,12 @@ public partial class VConnectionManager : IDisposable, IAsyncDisposable
 {
     private static readonly TimeSpan _idleTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan _sweepInterval = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan _defaultConnectTimeout = TimeSpan.FromSeconds(10);
     private readonly Dictionary<string, VConnectionInfo> _connections = new();
     private readonly Dictionary<VConnectionInfo, Task> _retiringConnections = new();
     private readonly CancellationTokenSource _cancellationTokenSource = new();
+    private readonly CancellationToken _shutdownToken;
+    private readonly TimeSpan _connectTimeout;
     private readonly Func<DateTime> _utcNow;
     private readonly Task _periodicCheckTask;
     private Task? _shutdownTask;
@@ -23,10 +26,12 @@ public partial class VConnectionManager : IDisposable, IAsyncDisposable
     {
     }
 
-    internal VConnectionManager(Func<DateTime> utcNow)
+    internal VConnectionManager(Func<DateTime> utcNow, TimeSpan? connectTimeout = null)
     {
         _utcNow = utcNow;
-        _periodicCheckTask = PeriodicCheckAsync(_cancellationTokenSource.Token);
+        _connectTimeout = connectTimeout ?? _defaultConnectTimeout;
+        _shutdownToken = _cancellationTokenSource.Token;
+        _periodicCheckTask = PeriodicCheckAsync(_shutdownToken);
     }
 
     private async Task PeriodicCheckAsync(CancellationToken cancellationToken)
@@ -76,53 +81,43 @@ public partial class VConnectionManager : IDisposable, IAsyncDisposable
     /// Acquires a connection to the specified host.
     /// Dispose the returned connection when finished to release.
     /// </summary>
+    /// <remarks>
+    /// Cancellation stops only this caller's wait. The shared connection attempt has a ten-second deadline.
+    /// </remarks>
     public ValueTask<IVConnection> AcquireAsync(string host, CancellationToken cancellationToken)
     {
         while (true) {
-            TaskCompletionSource<IVConnection>? pendingConnection = null;
+            var startConnection = false;
             ValueTask<IVConnection> lease = default;
             VConnectionInfo info;
             lock (_connections) {
                 if (_shutdownTask != null)
                     throw new ObjectDisposedException(nameof(VConnectionManager));
 
+                if (cancellationToken.IsCancellationRequested)
+                    return new ValueTask<IVConnection>(Task.FromCanceled<IVConnection>(cancellationToken));
+
                 if (!_connections.TryGetValue(host, out info!)) {
                     // Publish the pending connection before calling the connection factory.
-                    pendingConnection = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                    info = new VConnectionInfo(host, pendingConnection.Task, _utcNow);
-                    lease = info.AcquireAsync();
+                    info = new VConnectionInfo(host, _utcNow);
+                    lease = info.AcquireAsync(cancellationToken);
                     _connections.Add(host, info);
+                    startConnection = true;
                 }
             }
 
-            if (pendingConnection != null) {
-                _ = CompleteConnectionAsync(host, pendingConnection, cancellationToken);
+            if (startConnection) {
+                _ = info.ConnectAsync(CreateNewConnectionAsync, _connectTimeout, _shutdownToken);
                 return lease;
             }
 
-            if (!info.IsDisconnected) {
-                var existingLease = info.AcquireIfNotDisposedAsync();
+            if (!info.IsUnavailable) {
+                var existingLease = info.AcquireIfNotDisposedAsync(cancellationToken);
                 if (existingLease.HasValue)
                     return existingLease.Value;
             }
 
             _ = RetireConnectionAsync(info);
-        }
-    }
-
-    private async Task CompleteConnectionAsync(string host, TaskCompletionSource<IVConnection> pendingConnection, CancellationToken cancellationToken)
-    {
-        try {
-            IVConnection connection;
-            using (var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _cancellationTokenSource.Token)) {
-                linked.Token.ThrowIfCancellationRequested();
-                connection = await CreateNewConnectionAsync(host, linked.Token).ConfigureAwait(false);
-            }
-            pendingConnection.SetResult(connection);
-        } catch (OperationCanceledException ex) {
-            pendingConnection.TrySetCanceled(ex.CancellationToken);
-        } catch (Exception ex) {
-            pendingConnection.SetException(ex);
         }
     }
 
@@ -179,6 +174,7 @@ public partial class VConnectionManager : IDisposable, IAsyncDisposable
     /// <summary>
     /// Creates a new connection to the specified host.
     /// </summary>
+    /// <remarks>The cancellation token covers the manager's deadline and shutdown.</remarks>
     protected virtual async Task<IVConnection> CreateNewConnectionAsync(string host, CancellationToken cancellationToken)
         => await VConnection.ConnectAsync(host, cancellationToken).ConfigureAwait(false);
 
