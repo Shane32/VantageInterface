@@ -80,9 +80,9 @@ public class VConnectionTests
         Assert.Equal("ECHO 0 INFUSION", await commands.ReadLineAsync(timeout.Token));
 
         var updates = new List<(int Vid, TemperatureSensors Sensor, float Value)>();
-        var disconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reportsReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         control.OnTemperatureSensorUpdate += (_, args) => updates.Add((args.Vid, args.Sensor, args.Value));
-        control.OnDisconnected += (_, _) => disconnected.TrySetResult();
+        control.OnLoadUpdate += (_, _) => reportsReceived.TrySetResult();
 
         await control.SubscribeToThermostatTemperatureAsync(747, timeout.Token);
         Assert.Equal("ADDSTATUS 747", await commands.ReadLineAsync(timeout.Token));
@@ -97,14 +97,10 @@ public class VConnectionTests
             "R:THERMTEMP 747 COOL 27.000",
             "R:GETTHERMTEMP 747 HEAT 22.000",
             "R:GETTEMP 753 26.125",
+            "S:LOAD 42 50",
             "");
         await stream.WriteAsync(Encoding.ASCII.GetBytes(reports), timeout.Token);
-
-        await control.UnsubscribeFromThermostatTemperatureAsync(747, timeout.Token);
-        Assert.Equal("DELSTATUS 747", await commands.ReadLineAsync(timeout.Token));
-
-        peer.Client.Shutdown(SocketShutdown.Send);
-        await disconnected.Task.WaitAsync(timeout.Token);
+        await reportsReceived.Task.WaitAsync(timeout.Token);
 
         (int Vid, TemperatureSensors Sensor, float Value)[] expected = [
             (753, TemperatureSensors.Standalone, 26f),
@@ -117,6 +113,9 @@ public class VConnectionTests
             (753, TemperatureSensors.Standalone, 26.125f),
         ];
         Assert.Equal(expected, updates);
+
+        await control.UnsubscribeFromThermostatTemperatureAsync(747, timeout.Token);
+        Assert.Equal("DELSTATUS 747", await commands.ReadLineAsync(timeout.Token));
     }
 
     [Theory]

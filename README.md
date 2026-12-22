@@ -41,7 +41,7 @@ Keep the control and connection alive while listening. Use `OnDisconnected` to d
 
 `VConnection.ConnectAsync` sends `STATUS ALL`, which includes `S:TEMP` reports for temperature sensor VIDs. `OnTemperatureSensorUpdate` delivers these reports with `Sensor` set to `TemperatureSensors.Standalone`. A thermostat's temperature sensors and setpoints can also have their own sensor VIDs.
 
-To receive updates identified by the thermostat VID, subscribe on that connection. Attach the handler before subscribing or requesting initial values.
+To receive live updates identified by the thermostat VID, subscribe on the control that handles them. Attach the handler before subscribing or requesting initial values.
 
 ```csharp
 const int thermostatVid = 123; // Use the thermostat VID from your project.
@@ -55,7 +55,9 @@ await control.SubscribeToThermostatTemperatureAsync(thermostatVid, cancellationT
 await control.Get.ThermostatIndoorTemperatureAsync(thermostatVid, cancellationToken);
 ```
 
-The subscription sends `ADDSTATUS <vid>`. The event reports indoor and outdoor temperatures, heating and cooling setpoints, and temperature command replies in degrees Celsius. Command replies can repeat a value. Use `Get` to request an initial reading. `UnsubscribeFromThermostatTemperatureAsync` sends `DELSTATUS <vid>` and stops thermostat status reports for every control sharing the TCP connection. Resubscribe when you open a new connection. [VControl.cs](VantageInterface/VControl.cs)
+The event reports indoor and outdoor temperatures, heating and cooling setpoints, and temperature command replies in degrees Celsius. Command replies can repeat a value. Use `Get` to request an initial reading.
+
+Each `VControl` owns its thermostat subscriptions. The first control that subscribes to a VID on a shared TCP connection sends `ADDSTATUS <vid>`. `UnsubscribeFromThermostatTemperatureAsync` or disposal stops live thermostat reports for that control, and `DELSTATUS <vid>` is sent when the last control releases that VID. Standalone sensor reports and command replies remain available to controls on the connection. Raw status commands bypass this subscription tracking. Resubscribe when you open a new connection. [VControl.cs](VantageInterface/VControl.cs)
 
 ## Connection manager
 
