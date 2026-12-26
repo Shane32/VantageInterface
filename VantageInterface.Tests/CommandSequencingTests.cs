@@ -35,6 +35,100 @@ public class CommandSequencingTests
     }
 
     [Fact]
+    public async Task ThermostatSubscriptionIsSharedByControlsOnTheSameConnectionAsync()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await using var manager = new FakeConnectionManager();
+        await using var firstLease = await manager.AcquireAsync("controller", timeout.Token);
+        await using var secondLease = await manager.AcquireAsync("controller", timeout.Token);
+        await using var firstControl = new VControl(firstLease);
+        await using var secondControl = new VControl(secondLease);
+
+        var firstUpdates = new List<VTemperatureSensorEventArgs>();
+        var firstCaughtUp = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondUpdate = new TaskCompletionSource<VTemperatureSensorEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+        firstControl.OnTemperatureSensorUpdate += (_, update) => firstUpdates.Add(update);
+        firstControl.OnLoadUpdate += (_, _) => firstCaughtUp.TrySetResult();
+        secondControl.OnTemperatureSensorUpdate += (_, update) => secondUpdate.TrySetResult(update);
+
+        await firstControl.SubscribeToThermostatTemperatureAsync(747, timeout.Token);
+        Assert.Equal("ADDSTATUS 747", await manager.Connection.Writes.ReadAsync(timeout.Token));
+
+        await firstControl.SubscribeToThermostatTemperatureAsync(747, timeout.Token);
+        await secondControl.SubscribeToThermostatTemperatureAsync(747, timeout.Token);
+        Assert.False(manager.Connection.Writes.TryPeek(out _));
+
+        await firstControl.UnsubscribeFromThermostatTemperatureAsync(747, timeout.Token);
+        await firstControl.UnsubscribeFromThermostatTemperatureAsync(747, timeout.Token);
+        Assert.False(manager.Connection.Writes.TryPeek(out _));
+
+        manager.Connection.Reply("S:STATUS 747 Thermostat.GetCoolSetPoint 26000");
+        manager.Connection.Reply("R:THERMTEMP 747 COOL 26.500");
+        manager.Connection.Reply("S:LOAD 42 50");
+        await firstCaughtUp.Task.WaitAsync(timeout.Token);
+        Assert.Equal(26.5f, Assert.Single(firstUpdates).Value);
+        var update = await secondUpdate.Task.WaitAsync(timeout.Token);
+        Assert.Equal(747, update.Vid);
+        Assert.Equal(TemperatureSensors.Cool, update.Sensor);
+        Assert.Equal(26f, update.Value);
+
+        await secondControl.UnsubscribeFromThermostatTemperatureAsync(747, timeout.Token);
+        Assert.Equal("DELSTATUS 747", await manager.Connection.Writes.ReadAsync(timeout.Token));
+
+        await secondControl.UnsubscribeFromThermostatTemperatureAsync(747, timeout.Token);
+        Assert.False(manager.Connection.Writes.TryPeek(out _));
+        Assert.Equal(1, manager.ConnectCount);
+    }
+
+    [Fact]
+    public async Task DisposingControlsReleasesTheirThermostatSubscriptionsAsync()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await using var manager = new FakeConnectionManager();
+        await using var firstLease = await manager.AcquireAsync("controller", timeout.Token);
+        await using var secondLease = await manager.AcquireAsync("controller", timeout.Token);
+        await using var firstControl = new VControl(firstLease);
+        await using var secondControl = new VControl(secondLease);
+
+        await firstControl.SubscribeToThermostatTemperatureAsync(747, timeout.Token);
+        Assert.Equal("ADDSTATUS 747", await manager.Connection.Writes.ReadAsync(timeout.Token));
+        await secondControl.SubscribeToThermostatTemperatureAsync(747, timeout.Token);
+
+        await firstControl.DisposeAsync();
+        Assert.False(manager.Connection.Writes.TryPeek(out _));
+
+        await secondControl.DisposeAsync();
+        Assert.Equal("DELSTATUS 747", await manager.Connection.Writes.ReadAsync(timeout.Token));
+        Assert.False(manager.Connection.Writes.TryPeek(out _));
+        Assert.True(manager.Connection.Connected);
+    }
+
+    [Fact]
+    public async Task FailedFinalThermostatUnsubscribeCanBeRetriedAsync()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var failWrite = false;
+        var physical = new BroadcastConnection(finishWrite: _ => failWrite
+            ? Task.FromException(new IOException("The write failed."))
+            : Task.CompletedTask);
+        await using var manager = new FakeConnectionManager(physical);
+        await using var lease = await manager.AcquireAsync("controller", timeout.Token);
+        await using var control = new VControl(lease);
+
+        await control.SubscribeToThermostatTemperatureAsync(747, timeout.Token);
+        Assert.Equal("ADDSTATUS 747", await physical.Writes.ReadAsync(timeout.Token));
+
+        failWrite = true;
+        await Assert.ThrowsAsync<IOException>(() => control.UnsubscribeFromThermostatTemperatureAsync(747, timeout.Token));
+        Assert.Equal("DELSTATUS 747", await physical.Writes.ReadAsync(timeout.Token));
+
+        failWrite = false;
+        await control.UnsubscribeFromThermostatTemperatureAsync(747, timeout.Token);
+        Assert.Equal("DELSTATUS 747", await physical.Writes.ReadAsync(timeout.Token));
+        Assert.False(physical.Writes.TryPeek(out _));
+    }
+
+    [Fact]
     public async Task CancellingWhileQueuedDoesNotWriteOrRetireConnectionAsync()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));

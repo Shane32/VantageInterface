@@ -84,4 +84,33 @@ internal static class VantageParser
         float temp = float.Parse(ret2[3], CultureInfo.InvariantCulture);
         return (vid, sensor, temp);
     }
+
+    public static (int Vid, float Temperature) ParseTemperature(this string value)
+    {
+        var fields = value.Split(' ');
+        var vid = int.Parse(fields[1], CultureInfo.InvariantCulture);
+        var temperature = float.Parse(fields[2], CultureInfo.InvariantCulture);
+        return (vid, temperature);
+    }
+
+    public static VTemperatureSensorEventArgs? ParseThermostatTemperatureStatus(this string value)
+    {
+        var fields = value.Split(' ');
+        if (fields.Length != 4)
+            return null;
+
+        TemperatureSensors? sensor = fields[2] switch {
+            "Thermostat.GetCoolSetPoint" => TemperatureSensors.Cool,
+            "Thermostat.GetHeatSetPoint" => TemperatureSensors.Heat,
+            "Thermostat.GetIndoorTemperature" => TemperatureSensors.Indoor,
+            "Thermostat.GetOutdoorTemperature" => TemperatureSensors.Outdoor,
+            _ => null,
+        };
+        if (sensor == null ||
+            !int.TryParse(fields[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var vid) ||
+            !int.TryParse(fields[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out var milliDegrees))
+            return null;
+
+        return new VTemperatureSensorEventArgs(vid, sensor.Value, milliDegrees / 1000f);
+    }
 }

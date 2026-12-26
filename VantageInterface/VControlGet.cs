@@ -59,7 +59,7 @@ public class VControlGet
     /// <returns>The cooling setpoint from the matching reply.</returns>
     public async Task<float> ThermostatCoolSetpointAsync(int vid, CancellationToken cancellationToken = default)
     {
-        var retStr = await _control.WaitForAsync($"GETTHERMTEMP {vid} COOL", "GETTHERMTEMP", cancellationToken).ConfigureAwait(false);
+        var retStr = await _control.WaitForAsync($"GETTHERMTEMP {vid} COOL", $"R:THERMTEMP {vid} COOL", cancellationToken).ConfigureAwait(false);
         var parsed = retStr.ParseThermTemp();
         return parsed.Temperature;
     }
@@ -70,7 +70,7 @@ public class VControlGet
     /// <returns>The heating setpoint from the matching reply.</returns>
     public async Task<float> ThermostatHeatSetpointAsync(int vid, CancellationToken cancellationToken = default)
     {
-        var retStr = await _control.WaitForAsync($"GETTHERMTEMP {vid} HEAT", "GETTHERMTEMP", cancellationToken).ConfigureAwait(false);
+        var retStr = await _control.WaitForAsync($"GETTHERMTEMP {vid} HEAT", $"R:THERMTEMP {vid} HEAT", cancellationToken).ConfigureAwait(false);
         var parsed = retStr.ParseThermTemp();
         return parsed.Temperature;
     }
@@ -80,7 +80,7 @@ public class VControlGet
     /// <param name="vid">The Vantage ID of the sensor.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the request is sent.</returns>
-    /// <remarks>Read the incoming protocol lines with <see cref="IVConnection.AsyncNotifications"/> to process the reply.</remarks>
+    /// <remarks>Handle <see cref="VControl.OnTemperatureSensorUpdate"/> to receive the reading.</remarks>
     public Task TemperatureAsync(int vid, CancellationToken cancellationToken = default)
     {
         return _control.WriteLineAsync($"GETTEMP {vid}", cancellationToken);
